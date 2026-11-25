@@ -13,7 +13,7 @@ export function basename(path) {
 }
 
 export function normalizePath(path) {
-  let result = String(path ?? '').trim()
+  let result = String(path ?? '')
   if (!result.startsWith('/')) result = '/' + result
   result = result.replace(/\/{2,}/g, '/')
   if (result.length > 1) result = result.replace(/\/+$/, '')
@@ -30,10 +30,32 @@ export function joinPath(basePath, ...parts) {
   return (head + '/' + tail).replace(/\/{2,}/g, '/')
 }
 
+// XML escaping and URI escaping are separate layers; decode each only once.
+function decodeXmlEntities(value) {
+  const named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }
+  return value.replace(/&(#x[\da-fA-F]+|#\d+|amp|lt|gt|quot|apos);/g, (entity, name) => {
+    if (name[0] !== '#') return named[name]
+    const codePoint = name[1] === 'x' ? Number.parseInt(name.slice(2), 16) : Number(name.slice(1))
+    return codePoint > 0 && codePoint <= 0x10ffff && !(codePoint >= 0xd800 && codePoint <= 0xdfff)
+      ? String.fromCodePoint(codePoint)
+      : entity
+  })
+}
+
+function decodeUrlPath(pathname) {
+  return normalizePath(pathname.split('/').map(safeDecode).join('/'))
+}
+
+// Public paths are logical (decoded) names, not URI strings. In particular, a
+// literal "%20" in a filename must become "%2520", not a space, on the wire.
+function encodeUrlPath(path) {
+  return normalizePath(path).split('/').map(encodeURIComponent).join('/')
+}
+
 function firstTag(xml, tag) {
   const expression = new RegExp('<(?:\\w+:)?' + tag + '\\b[^>]*>([\\s\\S]*?)<\\/(?:\\w+:)?' + tag + '>', 'i')
   const match = expression.exec(xml)
-  return match ? match[1] : null
+  return match ? decodeXmlEntities(match[1]) : null
 }
 
 export function parsePropfind(xml) {
@@ -61,8 +83,12 @@ const nameCollator = new Intl.Collator('zh-CN', { numeric: true })
 
 export function createWebdavClient({ url, username = '', password = '', fetchImpl = fetch }) {
   const configured = Boolean(url)
-  const origin = configured ? new URL(url).origin : ''
-  const basePath = configured ? normalizePath(new URL(url).pathname) : '/'
+  const configuredUrl = configured ? new URL(url) : null
+  if (configuredUrl && !['http:', 'https:'].includes(configuredUrl.protocol)) {
+    throw new TypeError('WebDAV URL must use HTTP or HTTPS')
+  }
+  const origin = configuredUrl ? configuredUrl.origin : ''
+  const basePath = configuredUrl ? decodeUrlPath(configuredUrl.pathname) : '/'
   const authHeaders = username ? { Authorization: 'Basic ' + Buffer.from(username + ':' + password).toString('base64') } : {}
 
   function notConfiguredError() {
@@ -79,17 +105,17 @@ export function createWebdavClient({ url, username = '', password = '', fetchImp
     return error
   }
 
-  function absolutePath(href) {
-    const decoded = safeDecode(href)
-    if (/^https?:\/\//i.test(decoded)) return normalizePath(new URL(decoded).pathname)
-    if (decoded.startsWith('/')) return normalizePath(decoded)
-    return normalizePath(joinPath(basePath, decoded))
+  function absolutePath(href, requestUrl) {
+    // Parse the URI before decoding: encoded # and ? belong to names, while
+    // real query/fragment delimiters are not part of the resource's path.
+    return decodeUrlPath(new URL(href, requestUrl).pathname)
   }
 
   async function list(path = '') {
     if (!configured) throw notConfiguredError()
     const targetPath = normalizePath(path || basePath)
-    const requestUrl = origin + (targetPath === '/' ? '/' : targetPath + '/')
+    const encodedPath = encodeUrlPath(targetPath)
+    const requestUrl = origin + (encodedPath === '/' ? '/' : encodedPath + '/')
     const response = await fetchImpl(requestUrl, {
       method: 'PROPFIND',
       headers: { ...authHeaders, Depth: '1', Accept: 'application/xml, text/xml', 'Content-Type': 'application/xml; charset=utf-8' },
@@ -100,7 +126,7 @@ export function createWebdavClient({ url, username = '', password = '', fetchImp
     if (!response.ok) throw httpError(response.status, xml)
     const entries = []
     for (const item of parsePropfind(xml)) {
-      const entryPath = absolutePath(item.href)
+      const entryPath = absolutePath(item.href, requestUrl)
       if (!entryPath || entryPath === targetPath) continue
       const name = item.displayname || basename(entryPath)
       if (!name) continue
@@ -119,7 +145,7 @@ export function createWebdavClient({ url, username = '', password = '', fetchImp
 
   async function openStream(path, range, signal) {
     if (!configured) throw notConfiguredError()
-    const requestUrl = origin + normalizePath(path)
+    const requestUrl = origin + encodeUrlPath(path)
     const headers = { ...authHeaders }
     if (range) headers.Range = range
     return fetchImpl(requestUrl, { method: 'GET', headers, redirect: 'follow', signal })
@@ -127,7 +153,7 @@ export function createWebdavClient({ url, username = '', password = '', fetchImp
 
   function mediaLocation(path) {
     if (!configured) throw notConfiguredError()
-    return { url: origin + normalizePath(path), authHeader: authHeaders.Authorization || '' }
+    return { url: origin + encodeUrlPath(path), authHeader: authHeaders.Authorization || '' }
   }
 
   return { configured, basePath, list, openStream, mediaLocation }

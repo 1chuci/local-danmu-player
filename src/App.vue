@@ -39,6 +39,7 @@ const keyword = ref('')
 const searchResults = ref<SearchAnime[]>([])
 const showSearch = ref(false)
 const showSettings = ref(false)
+const settingsDialog = ref<HTMLDialogElement>()
 const showWebdav = ref(false)
 const webdavSource = ref<{ name: string; path: string }>()
 const webdavToken = ref('')
@@ -625,14 +626,13 @@ async function drop(event: DragEvent) {
 }
 
 function handleKeydown(event: KeyboardEvent) {
+  if (showSettings.value) return
   if (event.key === 'Escape') {
     if (showWebdav.value) showWebdav.value = false
-    if (showSettings.value) showSettings.value = false
     if (webFullscreen.value) toggleWebFullscreen()
     if (document.fullscreenElement) void document.exitFullscreen()
     return
   }
-  if (showSettings.value) return
   const target = event.target as HTMLElement | null
   if (target && ['INPUT', 'SELECT', 'TEXTAREA', 'BUTTON'].includes(target.tagName)) return
   if (!url.value || event.ctrlKey || event.altKey || event.metaKey) return
@@ -685,9 +685,21 @@ function handleKeydown(event: KeyboardEvent) {
   }
 }
 
+async function openSettings() {
+  if (showSettings.value) return
+  showSettings.value = true
+  await nextTick()
+  settingsDialog.value?.showModal()
+}
+
+function closeSettings() {
+  settingsDialog.value?.close()
+  showSettings.value = false
+}
+
 function save() {
   saveSettings(settings)
-  showSettings.value = false
+  closeSettings()
   applyLanguage()
   toast(t('settingsSaved'))
 }
@@ -727,7 +739,7 @@ onBeforeUnmount(() => {
         <select v-model="settings.language" class="language-select" :aria-label="t('language')" @change="applyLanguage">
           <option v-for="option in languageOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
         </select>
-        <button class="header-settings" :aria-label="t('playerSettings')" :title="t('playerSettings')" @click="showSettings = true"><AppIcon name="settings" /></button>
+        <button class="header-settings" :aria-label="t('playerSettings')" :title="t('playerSettings')" @click="openSettings"><AppIcon name="settings" /></button>
       </div>
     </header>
 
@@ -766,7 +778,7 @@ onBeforeUnmount(() => {
                 </div>
                 <button class="control-icon volume-button" :aria-label="muted || volume === 0 ? t('unmute') : t('mute')" :title="muted || volume === 0 ? t('unmute') : t('mute')" @click="toggleMute"><AppIcon :name="muted || volume === 0 ? 'volumeOff' : 'volume'" /></button>
                 <input class="volume-slider" type="range" min="0" max="1" step=".01" :value="muted ? 0 : volume" :aria-label="t('volume')" @input="changeVolume" />
-                <button class="control-icon toolbar-button" :aria-label="t('playerSettings')" :title="t('playerSettings')" @click="showSettings = true"><AppIcon name="settings" /></button>
+                <button class="control-icon toolbar-button" :aria-label="t('playerSettings')" :title="t('playerSettings')" @click="openSettings"><AppIcon name="settings" /></button>
                 <button class="control-icon toolbar-button" :aria-label="t('webdavOpen')" :title="t('webdavOpen')" @click="showWebdav = true"><AppIcon name="cloud" /></button>
                 <input ref="subtitleInput" hidden type="file" accept=".srt,.ass,.ssa,.vtt,text/vtt,text/plain" @change="chooseSubtitleFile" />
                 <button class="control-icon text-control" :class="{ active: subtitleEnabled }" :disabled="subtitleLoading" :title="subtitles.length ? (subtitleEnabled ? t('subtitleOff') : t('subtitleOn')) : (file ? t('loadSubtitle') : t('loadSubtitleFile'))" @click="handleSubtitleClick">CC</button>
@@ -774,6 +786,7 @@ onBeforeUnmount(() => {
                   <button ref="subtitleMenuButton" class="control-icon text-control" :title="t('subtitleTracks')" :aria-label="t('subtitleTracks')" :aria-expanded="showSubtitleMenu" @click="toggleSubtitleMenu">字幕</button>
                   <div v-if="showSubtitleMenu" ref="subtitleMenu" class="subtitle-menu" :style="subtitleMenuStyle" role="menu">
                     <template v-if="webdavSource">
+                      <div class="menu-divider">{{ t('siblingSubtitles') }}</div>
                       <button v-if="siblingSubtitleLoading" type="button" role="menuitem" disabled>{{ t('loading') }}</button>
                       <template v-else-if="siblingSubtitleFiles.length">
                         <button v-for="subtitle in siblingSubtitleFiles" :key="subtitle.path" type="button" role="menuitem" @click="pickWebdavSiblingSubtitle(subtitle)">{{ subtitle.name }}</button>
@@ -781,12 +794,14 @@ onBeforeUnmount(() => {
                       <button v-else-if="siblingSubtitleChecked" type="button" role="menuitem" disabled>{{ t('noSiblingSubtitles') }}</button>
                       <button v-else type="button" role="menuitem" @click="loadWebdavSiblingSubtitles()">{{ t('detectSiblingSubtitles') }}</button>
                     </template>
+                    <div class="menu-divider">{{ t('embeddedSubtitles') }}</div>
                     <button v-for="track in subtitleTracks" :key="track.index" type="button" role="menuitem" @click="pickSubtitleTrack(track)">{{ trackLabel(track) }}</button>
                     <button v-if="subtitleTracksLoading" type="button" role="menuitem" disabled>{{ t('loading') }}</button>
                     <template v-if="webdavSource && !subtitleTracksLoading && !subtitleTracks.length">
                       <button type="button" role="menuitem" @click="loadSubtitleTracks()">{{ t('detectSubtitles') }}</button>
                       <button type="button" role="menuitem" disabled>{{ t('noEmbeddedSubtitles') }}</button>
                     </template>
+                    <div class="menu-divider">{{ t('externalSubtitleSection') }}</div>
                     <button type="button" role="menuitem" @click="subtitleInput?.click(); showSubtitleMenu = false">{{ t('loadSubtitleFile') }}</button>
                   </div>
                 </div>
@@ -829,7 +844,57 @@ onBeforeUnmount(() => {
     <footer>{{ t('localVideo') }} · {{ t('localProcessing') }} · {{ t('localCache') }}</footer>
     <div v-if="notice" class="toast">{{ notice }}</div>
     <div v-if="error" class="toast err">{{ error }} <button @click="error = ''">×</button></div>
-    <div v-if="showSettings" class="backdrop" @click.self="showSettings = false"><section class="modal"><h2>{{ t('playerSettings') }} <button :aria-label="t('close')" @click="showSettings = false"><AppIcon name="close" /></button></h2><label>{{ t('language') }}<select v-model="settings.language" class="settings-select" @change="applyLanguage"><option v-for="option in languageOptions" :key="option.value" :value="option.value">{{ option.label }}</option></select></label><label><input v-model="settings.danmakuEnabled" type="checkbox" /> {{ t('showDanmaku') }}</label><label>{{ t('opacity') }} <output>{{ Math.round(settings.opacity * 100) }}%</output><input v-model.number="settings.opacity" type="range" min=".2" max="1" step=".05" /></label><label>{{ t('fontSize') }} <output>{{ settings.fontSize }}px</output><input v-model.number="settings.fontSize" type="range" min="16" max="42" /></label><label>{{ t('danmakuArea') }}<select v-model.number="settings.danmakuArea" class="settings-select"><option :value="25">{{ t('areaQuarter') }}</option><option :value="50">{{ t('areaHalf') }}</option><option :value="75">{{ t('areaThreeQuarters') }}</option><option :value="100">{{ t('areaFull') }}</option></select></label><label>{{ t('scrollSpeed') }} <output>{{ settings.speed }} {{ t('secondsShort') }}</output><input v-model.number="settings.speed" type="range" min="2" max="16" step="1" /></label><label><input v-model="settings.autoNext" type="checkbox" /> {{ t('autoNext') }}</label><label>{{ t('skipSeconds') }} <output>{{ settings.skipSeconds }} {{ t('secondsShort') }}</output><input v-model.number="settings.skipSeconds" type="number" min="0" max="600" step="5" /></label><p class="shortcut-help">{{ t('shortcutHelp') }}</p><button class="primary full" @click="save">{{ t('saveSettings') }}</button></section></div>
+    <dialog v-if="showSettings" ref="settingsDialog" class="settings-dialog" aria-labelledby="settings-title" @cancel.prevent="closeSettings" @click.self="closeSettings">
+      <section class="modal">
+        <h2 id="settings-title">{{ t('playerSettings') }} <button type="button" autofocus :aria-label="t('close')" @click="closeSettings"><AppIcon name="close" /></button></h2>
+        <div class="settings-body">
+          <fieldset class="settings-group">
+            <legend>{{ t('interfaceSettings') }}</legend>
+            <label class="settings-field">
+              <span>{{ t('language') }}</span>
+              <select v-model="settings.language" class="settings-select" @change="applyLanguage">
+                <option v-for="option in languageOptions" :key="option.value" :value="option.value">{{ option.label }}</option>
+              </select>
+            </label>
+          </fieldset>
+          <fieldset class="settings-group">
+            <legend>{{ t('danmaku') }}</legend>
+            <label class="settings-field"><span>{{ t('showDanmaku') }}</span><input v-model="settings.danmakuEnabled" type="checkbox" /></label>
+            <label class="settings-field settings-range">
+              <span>{{ t('opacity') }}</span><span class="settings-value" aria-hidden="true">{{ Math.round(settings.opacity * 100) }}%</span>
+              <input v-model.number="settings.opacity" type="range" min=".2" max="1" step=".05" :aria-valuetext="Math.round(settings.opacity * 100) + '%'" />
+            </label>
+            <label class="settings-field settings-range">
+              <span>{{ t('fontSize') }}</span><span class="settings-value" aria-hidden="true">{{ settings.fontSize }}px</span>
+              <input v-model.number="settings.fontSize" type="range" min="16" max="42" :aria-valuetext="settings.fontSize + 'px'" />
+            </label>
+            <label class="settings-field">
+              <span>{{ t('danmakuArea') }}</span>
+              <select v-model.number="settings.danmakuArea" class="settings-select">
+                <option :value="25">{{ t('areaQuarter') }}</option>
+                <option :value="50">{{ t('areaHalf') }}</option>
+                <option :value="75">{{ t('areaThreeQuarters') }}</option>
+                <option :value="100">{{ t('areaFull') }}</option>
+              </select>
+            </label>
+            <label class="settings-field settings-range">
+              <span>{{ t('scrollSpeed') }}</span><span class="settings-value" aria-hidden="true">{{ settings.speed }} {{ t('secondsShort') }}</span>
+              <input v-model.number="settings.speed" type="range" min="2" max="16" step="1" :aria-valuetext="settings.speed + ' ' + t('secondsShort')" />
+            </label>
+          </fieldset>
+          <fieldset class="settings-group">
+            <legend>{{ t('playbackSettings') }}</legend>
+            <label class="settings-field"><span>{{ t('autoNext') }}</span><input v-model="settings.autoNext" type="checkbox" /></label>
+            <label class="settings-field">
+              <span>{{ t('skipSeconds') }}</span>
+              <span class="settings-number"><input v-model.number="settings.skipSeconds" type="number" min="0" max="600" step="5" /> <span aria-hidden="true">{{ t('secondsShort') }}</span></span>
+            </label>
+          </fieldset>
+          <p class="shortcut-help">{{ t('shortcutHelp') }}</p>
+        </div>
+        <div class="settings-footer"><button class="primary" type="button" @click="save">{{ t('saveSettings') }}</button></div>
+      </section>
+    </dialog>
     <div v-if="folderVideos.length" class="backdrop" @click.self="folderVideos = []"><section class="modal"><h2>{{ t('chooseVideoInFolder') }} <button :aria-label="t('close')" @click="folderVideos = []"><AppIcon name="close" /></button></h2><div class="list"><button v-for="videoFile in folderVideos" :key="videoFile.name + videoFile.size" @click="pickLocalVideo(videoFile)"><b>{{ videoFile.name }}</b></button></div></section></div>
     <WebdavBrowser v-if="showWebdav" :t="t" @close="showWebdav = false" @play="chooseRemote" />
   </main>

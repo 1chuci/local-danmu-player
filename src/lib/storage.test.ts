@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import { defaultSettings, loadSettings, saveSettings } from './storage'
+import { clearWebdavConfig, defaultSettings, loadSettings, loadWebdavConfig, loadWebdavPath, saveSettings, saveWebdavConfig, saveWebdavPath } from './storage'
 
 const values = new Map<string, string>()
 const localStorageMock = {
@@ -11,6 +11,35 @@ const localStorageMock = {
 Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: localStorageMock })
 
 afterEach(() => values.clear())
+
+describe('WebDAV directory restoration', () => {
+  const config = { url: 'https://dav.example/dav/', username: 'viewer', password: 'secret' }
+
+  it('keeps the directory local and exposes only credentials to authorization', () => {
+    saveWebdavConfig(config)
+    saveWebdavPath(config, '/dav/新番 #1')
+    expect(loadWebdavPath(config)).toBe('/dav/新番 #1')
+    expect(loadWebdavConfig()).toEqual(config)
+    saveWebdavPath(config, '')
+    expect(loadWebdavPath(config)).toBe('')
+  })
+
+  it('does not restore or rewrite a different connection’s directory', () => {
+    const next = { ...config, password: 'different' }
+    saveWebdavConfig(config)
+    saveWebdavPath(config, '/dav/old')
+    expect(loadWebdavPath(next)).toBe('')
+    saveWebdavConfig(next)
+    saveWebdavPath(config, '/dav/old')
+    expect(loadWebdavConfig()).toEqual(next)
+    expect(loadWebdavPath(next)).toBe('')
+    saveWebdavPath(next, '/dav/new')
+    clearWebdavConfig()
+    saveWebdavPath(next, '/dav/new')
+    expect(loadWebdavConfig()).toBeNull()
+    expect(loadWebdavPath(next)).toBe('')
+  })
+})
 
 describe('automatic next preference', () => {
   it('defaults to disabled', () => {

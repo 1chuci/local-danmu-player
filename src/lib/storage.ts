@@ -44,19 +44,50 @@ export function saveSettings(settings: PlayerSettings) {
   localStorage.setItem(SETTINGS_KEY, JSON.stringify({ ...settings, danmakuSettingsVersion: DANMAKU_SETTINGS_VERSION }))
 }
 
+type StoredWebdav = WebdavConfig & { lastPath?: string }
+
+function readStoredWebdav(): StoredWebdav | null {
+  const parsed = JSON.parse(localStorage.getItem(WEBDAV_KEY) || 'null') as Partial<StoredWebdav> | null
+  if (!parsed || typeof parsed.url !== 'string' || !parsed.url.trim()) return null
+  return {
+    url: parsed.url,
+    username: typeof parsed.username === 'string' ? parsed.username : '',
+    password: typeof parsed.password === 'string' ? parsed.password : '',
+    lastPath: typeof parsed.lastPath === 'string' ? parsed.lastPath : undefined,
+  }
+}
+
+export function sameWebdavConfig(a: WebdavConfig, b: WebdavConfig) {
+  return a.url === b.url && a.username === b.username && a.password === b.password
+}
+
 export function loadWebdavConfig(): WebdavConfig | null {
   try {
-    const parsed = JSON.parse(localStorage.getItem(WEBDAV_KEY) || 'null') as WebdavConfig | null
-    if (parsed && typeof parsed.url === 'string' && parsed.url.trim()) {
-      return {
-        url: parsed.url,
-        username: typeof parsed.username === 'string' ? parsed.username : '',
-        password: typeof parsed.password === 'string' ? parsed.password : '',
-      }
-    }
-    return null
+    const stored = readStoredWebdav()
+    return stored && { url: stored.url, username: stored.username, password: stored.password }
   } catch {
     return null
+  }
+}
+
+export function loadWebdavPath(config: WebdavConfig): string {
+  try {
+    const stored = readStoredWebdav()
+    return stored && sameWebdavConfig(stored, config) ? stored.lastPath ?? '' : ''
+  } catch {
+    return ''
+  }
+}
+
+export function saveWebdavPath(config: WebdavConfig, path: string) {
+  try {
+    const stored = readStoredWebdav()
+    // A listing from another tab or an older connection must not overwrite saved credentials.
+    if (stored && sameWebdavConfig(stored, config) && (stored.lastPath ?? '') !== path) {
+      localStorage.setItem(WEBDAV_KEY, JSON.stringify({ ...stored, lastPath: path || undefined }))
+    }
+  } catch {
+    // Directory restoration is optional; a storage error must not undo successful navigation.
   }
 }
 

@@ -1,14 +1,18 @@
 import { effectScope } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError, authorizeWebdav, listWebdav } from '../lib/api'
-import { loadWebdavConfig, saveWebdavConfig, clearWebdavConfig } from '../lib/storage'
+import { loadWebdavConfig, saveWebdavConfig, clearWebdavConfig, loadWebdavPath, saveWebdavPath } from '../lib/storage'
 import type { WebdavConfig } from '../types'
 
 vi.mock('../lib/api', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../lib/api')>()
   return { ...actual, authorizeWebdav: vi.fn(), listWebdav: vi.fn() }
 })
-vi.mock('../lib/storage', () => ({ loadWebdavConfig: vi.fn(), saveWebdavConfig: vi.fn(), clearWebdavConfig: vi.fn() }))
+vi.mock('../lib/storage', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../lib/storage')>(),
+  loadWebdavConfig: vi.fn(), saveWebdavConfig: vi.fn(), clearWebdavConfig: vi.fn(),
+  loadWebdavPath: vi.fn(() => ''), saveWebdavPath: vi.fn(),
+}))
 
 const config = { url: 'https://dav.example/dav/', username: 'user', password: 'secret' }
 const listing = { path: '/dav', entries: [{ name: '01.mkv', path: '/dav/01.mkv', size: 10, isDirectory: false }] }
@@ -112,6 +116,81 @@ describe('WebDAV connection request flow', () => {
     expect(state.entries.value).toEqual([])
     expect(saveWebdavConfig).not.toHaveBeenCalled()
     expect(state.connecting.value).toBe(false)
+  })
+
+  it('keeps the previous listing and breadcrumb after failed navigation, then retries that folder', async () => {
+    const { state } = open()
+    await state.load()
+    const folder = { path: '/dav/Anime #1', name: 'Anime #1', isDirectory: true, size: 0 }
+    vi.mocked(listWebdav).mockRejectedValueOnce(new ApiError('offline', 503))
+    await state.enter(folder)
+    expect(state.path.value).toBe('/dav')
+    expect(state.entries.value).toEqual(listing.entries)
+    expect(state.canGoUp.value).toBe(false)
+    expect(state.error.value).toBe('offline')
+
+    const sub = { path: folder.path, entries: [] }
+    vi.mocked(listWebdav).mockResolvedValueOnce(sub)
+    await state.retry()
+    expect(listWebdav).toHaveBeenLastCalledWith('token-1', folder.path)
+    expect(state.breadcrumb.value).toBe('webdavRoot / Anime #1')
+    expect(saveWebdavPath).toHaveBeenLastCalledWith(config, folder.path)
+
+    vi.mocked(listWebdav).mockRejectedValueOnce(new Error('offline again'))
+    await state.goUp()
+    expect(state.path.value).toBe(folder.path)
+    expect(state.canGoUp.value).toBe(true)
+    await state.retry()
+    expect(state.path.value).toBe('/dav')
+    expect(state.canGoUp.value).toBe(false)
+  })
+
+  it('restores a saved nested path after a fresh session and can navigate to its parent', async () => {
+    vi.mocked(loadWebdavPath).mockReturnValue('/dav/Anime/Season 1')
+    vi.mocked(listWebdav).mockResolvedValueOnce({ path: '/dav/Anime/Season 1', entries: [] })
+    const { state } = open()
+    await state.load()
+    expect(state.breadcrumb.value).toBe('webdavRoot / Anime / Season 1')
+    vi.mocked(listWebdav).mockResolvedValueOnce({ path: '/dav/Anime', entries: [] })
+    await state.goUp()
+    expect(listWebdav).toHaveBeenLastCalledWith('token-1', '/dav/Anime')
+    expect(state.breadcrumb.value).toBe('webdavRoot / Anime')
+  })
+
+  it('falls back to the root only when a restored directory is unavailable', async () => {
+    vi.mocked(loadWebdavPath).mockReturnValue('/dav/gone')
+    vi.mocked(listWebdav).mockRejectedValueOnce(new ApiError('offline', 503))
+    const { state } = open()
+    await state.load()
+    expect(state.error.value).toBe('offline')
+    expect(saveWebdavPath).not.toHaveBeenCalled()
+
+    vi.mocked(listWebdav).mockRejectedValueOnce(new ApiError('gone', 404))
+    await state.retry()
+    expect(state.path.value).toBe('/dav')
+    expect(state.entries.value).toEqual(listing.entries)
+    expect(state.error.value).toBe('')
+    expect(saveWebdavPath).toHaveBeenLastCalledWith(config, '')
+  })
+
+  it('does not let an old listing clear a replacement connection’s busy state', async () => {
+    let finishList!: (value: typeof listing) => void
+    let finishConnect!: (value: { token: string; listing: typeof listing }) => void
+    const { state } = open()
+    await state.load()
+    vi.mocked(listWebdav).mockImplementationOnce(() => new Promise(resolve => { finishList = resolve }))
+    const old = state.load('/dav/old')
+    state.disconnect()
+    vi.mocked(authorizeWebdav).mockImplementationOnce(() => new Promise(resolve => { finishConnect = resolve }))
+    const replacement = state.connect({ ...config, password: 'new' })
+    finishList({ ...listing, path: '/dav/old' })
+    await old
+    expect(state.connecting.value).toBe(true)
+    expect(state.path.value).toBe('')
+    finishConnect({ token: 'fresh', listing })
+    await replacement
+    expect(state.path.value).toBe('/dav')
+    expect(state.token.value).toBe('fresh')
   })
 
   it('does not cache a connection that fails or completes after modal disposal', async () => {

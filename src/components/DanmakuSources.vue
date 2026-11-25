@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, ref, watch } from 'vue'
+import AppIcon from './AppIcon.vue'
 import { getBilibiliComments, getBilibiliVideo } from '../lib/api'
 import { createSerialQueue } from '../lib/serialQueue'
 import { MAX_DANMAKU_XML_BYTES, parseBilibiliInput, parseBilibiliXml } from '../lib/danmakuXml'
@@ -125,11 +126,16 @@ defineExpose({ importXmlFile })
 
 <template>
   <section class="danmaku-sources" :aria-label="labels.title()">
-    <h3>{{ labels.title() }}</h3>
+    <div class="sources-head">
+      <h3>{{ labels.title() }}</h3>
+      <button class="local-button" type="button" :disabled="loading" @click="fileInput?.click()">
+        <AppIcon name="folder" />{{ labels.local() }}
+      </button>
+    </div>
     <form class="source-form" @submit.prevent="findVideo">
       <label class="sr-only" for="bilibili-input">{{ labels.placeholder() }}</label>
       <input id="bilibili-input" v-model="input" type="text" autocomplete="off" spellcheck="false" :placeholder="labels.placeholder()" :disabled="loading" />
-      <button type="submit" :disabled="loading || !input.trim()">{{ labels.lookup() }}</button>
+      <button class="submit-button" type="submit" :disabled="loading || !input.trim()">{{ labels.lookup() }}</button>
     </form>
     <div v-if="video?.pages.length" class="source-form page-form">
       <label for="bilibili-page">{{ labels.page() }}</label>
@@ -138,26 +144,32 @@ defineExpose({ importXmlFile })
       </select>
     </div>
     <input ref="fileInput" class="sr-only" type="file" accept=".xml,application/xml,text/xml" @change="loadLocalXml" />
-    <button class="local-button" type="button" :disabled="loading" @click="fileInput?.click()">{{ labels.local() }}</button>
     <p v-if="loading" class="source-status" role="status" aria-live="polite">{{ labels.loading() }}</p>
     <p v-else-if="error" class="source-error" role="alert">{{ error }}</p>
   </section>
 </template>
 
 <style scoped>
-.danmaku-sources{display:flex;flex-direction:column;gap:8px;width:100%;max-width:100%;min-width:0}
-h3{margin:0;color:#d6dee7;font-size:12px;font-weight:600;line-height:1.4}
+.danmaku-sources{display:flex;flex-direction:column;gap:10px;width:100%;max-width:100%;min-width:0}
+.sources-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+h3{margin:0;color:var(--ink);font-size:14px;font-weight:650;line-height:1.4}
 .source-form{display:flex;align-items:center;gap:7px;width:100%;min-width:0}
-input[type=text],select{min-width:0;min-height:38px;padding:0 9px;border:1px solid #34423e;border-radius:5px;background:#111a18;color:#e2e9e6;font:inherit;font-size:11px}
+input[type=text],select{min-width:0;min-height:36px;padding:0 10px;border:1px solid var(--field-line);border-radius:6px;background:var(--surface);color:var(--ink);font:inherit;font-size:11px;transition:border-color .15s,box-shadow .15s}
+input[type=text]::placeholder{color:var(--muted)}
+input[type=text]:focus,select:focus{border-color:var(--accent);outline:none;box-shadow:0 0 0 2px #14645122}
 .source-form input[type=text]{flex:1;width:100%}
-button{flex:0 0 auto;min-height:36px;padding:0 10px;border:1px solid #42685a;border-radius:5px;background:#20352c;color:#d6efe2;font:inherit;font-size:10px;cursor:pointer}
-button:hover:not(:disabled),button:focus-visible{border-color:#78b99c;background:#29463a;outline:none}
-button:disabled{opacity:.55;cursor:default}
-.page-form label{flex:0 0 auto;color:#aab5c1;font-size:10px}
+button{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:0 0 auto;min-height:36px;padding:0 11px;border-radius:6px;font:inherit;font-size:11px;font-weight:600;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
+.submit-button{border:1px solid var(--accent);background:var(--accent);color:white}
+.submit-button:hover:not(:disabled),.submit-button:focus-visible{border-color:var(--accent);background:var(--accent-hover);color:white}
+.local-button{min-height:28px;padding:0 8px;border:1px solid var(--field-line);border-radius:5px;background:var(--surface-soft);color:var(--ink);font-size:10px;font-weight:550}
+.local-button .app-icon{width:12px;height:12px;color:var(--accent)}
+.local-button:hover:not(:disabled),.local-button:focus-visible{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
+button:disabled{opacity:.5;cursor:default}
+.page-form label{flex:0 0 auto;color:var(--muted);font-size:11px;font-weight:500}
 .page-form select{flex:1}
-.local-button{align-self:flex-start}
-.source-status,.source-error{margin:0;font-size:10px;line-height:1.45;overflow-wrap:anywhere}
-.source-status{color:#aab5c1}.source-error{color:#ffb9b9}
+.danmaku-sources :is(.source-status,.source-error){margin:0;padding:7px 9px;border-radius:6px;font-size:11px;line-height:1.45;overflow-wrap:anywhere}
+.danmaku-sources .source-status{border:1px solid var(--line);background:var(--accent-soft);color:var(--accent)}
+.danmaku-sources .source-error{border:1px solid var(--danger-line);background:var(--danger-soft);color:var(--danger)}
 .sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
-@media(max-width:420px){.source-form{flex-wrap:wrap}.source-form input[type=text]{flex-basis:100%}.page-form select{flex-basis:65%}}
+@media(max-width:420px){.source-form{flex-wrap:wrap}.source-form input[type=text]{flex-basis:100%}.submit-button{width:100%}.page-form select{flex-basis:65%}}
 </style>

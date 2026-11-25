@@ -1,95 +1,128 @@
 import { computed, onScopeDispose, ref } from 'vue'
 import { ApiError, authorizeWebdav, listWebdav } from '../lib/api'
-import { clearWebdavConfig, loadWebdavConfig, saveWebdavConfig } from '../lib/storage'
+import { clearWebdavConfig, loadWebdavConfig, loadWebdavPath, sameWebdavConfig, saveWebdavConfig, saveWebdavPath } from '../lib/storage'
 import type { WebdavConfig, WebdavEntry, WebdavListing } from '../types'
 
 interface WebdavDeps {
   t: (key: string, params?: Record<string, string | number>) => string
 }
 
-// Reuse only within this page; listings are always fetched again on opening.
-const SESSION_REUSE_MS = 23 * 60 * 60 * 1000
-let session: { config: WebdavConfig; token: string; expiresAt: number } | null = null
-
-function reusableToken(config: WebdavConfig | null) {
-  return config && session && session.expiresAt > Date.now()
-    && config.url === session.config.url
-    && config.username === session.config.username
-    && config.password === session.config.password ? session.token : ''
+interface DirectoryRequest {
+  path: string
+  restore?: boolean
 }
 
-function basenameOf(path: string) {
-  return path.replace(/\/+$/, '').split('/').filter(Boolean).pop() || ''
+interface WebdavSession {
+  config: WebdavConfig
+  token: string
+  root: string
+  expiresAt: number
+}
+
+// Reuse only within this page; listings are always fetched again on opening.
+const SESSION_REUSE_MS = 23 * 60 * 60 * 1000
+let session: WebdavSession | null = null
+
+function reusableSession(config: WebdavConfig | null) {
+  return config && session && session.expiresAt > Date.now() && sameWebdavConfig(config, session.config) ? session : null
+}
+
+function relativeParts(root: string, path: string): string[] | null {
+  if (path === root) return []
+  const prefix = root === '/' ? '/' : root + '/'
+  if (!root || !path.startsWith(prefix)) return null
+  const parts = path.slice(prefix.length).split('/')
+  return parts.every(part => part && part !== '.' && part !== '..') ? parts : null
 }
 
 export function useWebdav(deps: WebdavDeps) {
   const config = ref<WebdavConfig | null>(loadWebdavConfig())
   const configured = computed(() => Boolean(config.value?.url))
-  const token = ref(reusableToken(config.value))
+  const token = ref(reusableSession(config.value)?.token ?? '')
   const checked = ref(false)
   const connecting = ref(false)
   const loading = ref(false)
   const error = ref('')
   const path = ref('')
+  const root = ref('')
   const entries = ref<WebdavEntry[]>([])
-  const stack = ref<Array<{ path: string; name: string }>>([])
+  let retryRequest: DirectoryRequest | null = null
   let requestId = 0
   let disposed = false
   onScopeDispose(() => { disposed = true; requestId += 1 })
 
   function current(id: number) { return !disposed && id === requestId }
 
-  async function check() {
+  function check() {
     checked.value = true
   }
 
-  function remember(nextConfig: WebdavConfig, nextToken: string) {
-    token.value = nextToken
-    session = { config: { ...nextConfig }, token: nextToken, expiresAt: Date.now() + SESSION_REUSE_MS }
+  function remember(activeConfig: WebdavConfig, result: Awaited<ReturnType<typeof authorizeWebdav>>) {
+    token.value = result.token
+    session = { config: activeConfig, token: result.token, root: result.listing.path, expiresAt: Date.now() + SESSION_REUSE_MS }
+    return session
   }
 
-  async function authorizeAndList(nextConfig: WebdavConfig, targetPath: string, id: number): Promise<WebdavListing> {
-    const result = await authorizeWebdav(nextConfig)
-    if (!current(id)) return result.listing
-    remember(nextConfig, result.token)
-    return targetPath && targetPath !== result.listing.path
-      ? listWebdav(result.token, targetPath) : result.listing
+  function commit(listing: WebdavListing, activeSession: WebdavSession) {
+    root.value = activeSession.root
+    path.value = listing.path
+    entries.value = listing.entries
+    retryRequest = null
+    saveWebdavPath(activeSession.config, listing.path === root.value ? '' : listing.path)
   }
 
-  async function load(targetPath = '') {
-    if (disposed || loading.value || connecting.value) return
+  async function fetchDirectory(activeSession: WebdavSession, request: DirectoryRequest, freshRoot?: WebdavListing) {
+    const rootListing = () => freshRoot ?? listWebdav(activeSession.token, '')
+    if (!request.path || (request.restore && !relativeParts(activeSession.root, request.path)?.length)) return rootListing()
+    if (request.path === activeSession.root && freshRoot) return freshRoot
+    try {
+      return await listWebdav(activeSession.token, request.path)
+    } catch (exception) {
+      if (request.restore && exception instanceof ApiError && [403, 404, 410].includes(exception.status)) return rootListing()
+      throw exception
+    }
+  }
+
+  async function navigate(request: DirectoryRequest) {
+    if (disposed || loading.value || connecting.value || !config.value) return
     const id = ++requestId
+    const activeConfig = { ...config.value }
     loading.value = true
     error.value = ''
+    retryRequest = null
     try {
-      if (!config.value) throw new Error(deps.t('webdavNotConfigured'))
-      const activeConfig = { ...config.value }
-      const cachedToken = reusableToken(activeConfig)
-      let result: WebdavListing
-      if (cachedToken) {
-        token.value = cachedToken
+      const cached = reusableSession(activeConfig)
+      if (cached) {
+        token.value = cached.token
         try {
-          result = await listWebdav(cachedToken, targetPath)
+          const result = await fetchDirectory(cached, request)
+          if (current(id)) commit(result, cached)
+          return
         } catch (exception) {
-          if (!(exception instanceof ApiError) || exception.code !== 'WEBDAV_SESSION_EXPIRED') throw exception
           if (!current(id)) return
-          session = null
+          if (!(exception instanceof ApiError) || exception.code !== 'WEBDAV_SESSION_EXPIRED') throw exception
+          if (session === cached) session = null
           token.value = ''
-          result = await authorizeAndList(activeConfig, targetPath, id)
         }
-      } else {
-        result = await authorizeAndList(activeConfig, targetPath, id)
       }
+      const authorized = await authorizeWebdav(activeConfig)
       if (!current(id)) return
-      path.value = result.path
-      entries.value = result.entries
+      const activeSession = remember(activeConfig, authorized)
+      const result = await fetchDirectory(activeSession, request, authorized.listing)
+      if (current(id)) commit(result, activeSession)
     } catch (exception) {
       if (!current(id)) return
-      entries.value = []
+      retryRequest = request
       error.value = exception instanceof Error ? exception.message : deps.t('webdavLoadFailed')
     } finally {
-      loading.value = false
+      if (current(id)) loading.value = false
     }
+  }
+
+  function load(targetPath?: string) {
+    if (targetPath !== undefined) return navigate({ path: targetPath })
+    if (path.value) return navigate({ path: path.value })
+    return navigate({ path: config.value ? loadWebdavPath(config.value) : '', restore: true })
   }
 
   async function connect(nextConfig: WebdavConfig) {
@@ -102,19 +135,14 @@ export function useWebdav(deps: WebdavDeps) {
       const result = await authorizeWebdav(activeConfig)
       if (!current(id)) return
       saveWebdavConfig(activeConfig)
-      remember(activeConfig, result.token)
-      path.value = result.listing.path
-      entries.value = result.listing.entries
-      stack.value = []
       config.value = activeConfig
+      const activeSession = remember(activeConfig, result)
+      commit(result.listing, activeSession)
     } catch (exception) {
       if (!current(id)) return
-      session = null
-      token.value = ''
-      entries.value = []
       error.value = exception instanceof Error ? exception.message : deps.t('webdavLoadFailed')
     } finally {
-      connecting.value = false
+      if (current(id)) connecting.value = false
     }
   }
 
@@ -125,33 +153,34 @@ export function useWebdav(deps: WebdavDeps) {
     config.value = null
     token.value = ''
     entries.value = []
+    root.value = ''
     path.value = ''
-    stack.value = []
     error.value = ''
+    retryRequest = null
+    loading.value = false
+    connecting.value = false
   }
 
   function enter(entry: WebdavEntry) {
-    if (!entry.isDirectory || loading.value || connecting.value) return
-    stack.value.push({ path: path.value, name: currentName.value })
-    void load(entry.path)
+    if (entry.isDirectory) return load(entry.path)
   }
 
   function goUp() {
-    if (loading.value || connecting.value) return
-    const parent = stack.value.pop()
-    void load(parent?.path ?? '')
+    const parts = directoryParts.value
+    if (!parts.length) return
+    const parent = parts.slice(0, -1).join('/')
+    return load(parent ? (root.value === '/' ? '/' : root.value + '/') + parent : root.value)
   }
 
-  function refresh() {
-    void load(path.value)
-  }
+  function refresh() { return load() }
+  function retry() { if (retryRequest) return navigate(retryRequest) }
 
-  const currentName = computed(() => (stack.value.length ? basenameOf(path.value) : deps.t('webdavRoot')))
-  const breadcrumb = computed(() => [...stack.value.map((item) => item.name), currentName.value].join(' / '))
-  const canGoUp = computed(() => stack.value.length > 0)
+  const directoryParts = computed(() => relativeParts(root.value, path.value) ?? [])
+  const breadcrumb = computed(() => [deps.t('webdavRoot'), ...directoryParts.value].join(' / '))
+  const canGoUp = computed(() => directoryParts.value.length > 0)
 
   return {
     config, configured, token, checked, connecting, loading, error, path, entries,
-    breadcrumb, canGoUp, check, connect, disconnect, load, enter, goUp, refresh,
+    breadcrumb, canGoUp, check, connect, disconnect, load, enter, goUp, refresh, retry,
   }
 }
