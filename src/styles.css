@@ -77,6 +77,7 @@
 .frame .controls button:focus-visible, .frame input:focus-visible { outline-color: #9af1d1; }
 .controls.is-hidden:focus-within { opacity: 1; pointer-events: auto; }
 .subtitle-menu .menu-divider { flex: none; padding: 6px 14px; border-bottom: 1px solid #455952; color: #c1d2cb; font-size: 11px; font-weight: 650; }
+.subtitle-menu .subtitle-track-error { max-width: 320px; margin: 0; padding: 8px 12px; color: #ffaaa7; font-size: 11px; line-height: 1.45; white-space: normal; }
 .backdrop { z-index: 70; }
 .modal { max-height: calc(100dvh - 32px); overscroll-behavior: contain; }
 .settings-dialog {

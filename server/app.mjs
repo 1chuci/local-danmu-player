@@ -7,6 +7,7 @@ import { probeSubtitles, extractSubtitleSrt } from './ffmpeg.mjs'
 import { listMkvSubtitleTracks, extractMkvSubtitleSrt } from './mkv-subtitles.mjs'
 import { filterSiblingSubtitleEntries } from './sibling-subtitles.mjs'
 import { createWebdavSessions } from './webdav-sessions.mjs'
+import { normalizeWebdavNetworkError } from './webdav-errors.mjs'
 
 export function createApp({
   webdavSessionSecret = process.env.WEBDAV_SESSION_SECRET || process.env.DANDANPLAY_APP_SECRET,
@@ -250,7 +251,8 @@ export function createApp({
     }
   })
 
-  app.use((error, _request, response, _next) => {
+  app.use((error, request, response, _next) => {
+    if (request.path.startsWith('/api/webdav/')) error = normalizeWebdavNetworkError(error)
     if (error.code === 'CREDENTIALS_NOT_CONFIGURED') return response.status(503).json({ code: error.code, message: error.message })
     response.status(error.status || 502).json({ code: error.code || 'UPSTREAM_ERROR', message: error.message || '服务暂时不可用' })
   })

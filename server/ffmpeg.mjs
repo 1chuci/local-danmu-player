@@ -88,7 +88,7 @@ function spawnOnce(bin, args, timeoutMs) {
 }
 
 function authArgs(authHeader) {
-  return authHeader ? ['-headers', authHeader + '\r\n'] : []
+  return authHeader ? ['-headers', 'Authorization: ' + authHeader + '\r\n'] : []
 }
 
 async function runWithFallback(args, timeoutMs) {

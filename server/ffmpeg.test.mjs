@@ -1,5 +1,9 @@
-import { describe, it, expect } from 'vitest'
-import { parseSubtitleStreams } from './ffmpeg.mjs'
+import { EventEmitter } from 'node:events'
+import { spawn } from 'node:child_process'
+import { beforeEach, describe, it, expect, vi } from 'vitest'
+import { extractSubtitleSrt, parseSubtitleStreams, probeSubtitles } from './ffmpeg.mjs'
+
+vi.mock('node:child_process', () => ({ spawn: vi.fn() }))
 
 describe('parseSubtitleStreams', () => {
   it('解析多字幕流，index 为字幕专用序号，language 与 codec 正确', () => {
@@ -68,5 +72,52 @@ describe('parseSubtitleStreams', () => {
       '      title           : 日语',
     ].join('\n')
     expect(parseSubtitleStreams(stderr).map((track) => track.name)).toEqual(['', '日语'])
+  })
+})
+
+describe('remote subtitle ffmpeg authentication', () => {
+  const url = 'https://webdav.example/dav/episode.mkv'
+  const srt = '1\n00:00:01,000 --> 00:00:02,000\nSubtitle\n'
+  const cases = [
+    { name: 'authenticated', authHeader: 'Basic dXNlcjpwYXNz', headers: ['-headers', 'Authorization: Basic dXNlcjpwYXNz\r\n'] },
+    { name: 'anonymous', authHeader: '', headers: [] },
+  ]
+
+  beforeEach(() => {
+    spawn.mockReset()
+    spawn.mockImplementation(() => {
+      const child = new EventEmitter()
+      child.stdout = new EventEmitter()
+      child.stderr = new EventEmitter()
+      child.kill = vi.fn()
+      queueMicrotask(() => {
+        child.stdout.emit('data', Buffer.from(srt))
+        child.stderr.emit('data', Buffer.from('  Stream #0:2(eng): Subtitle: subrip'))
+        child.emit('close', 0)
+      })
+      return child
+    })
+  })
+
+  it.each(cases)('probeSubtitles sends correct $name input headers to spawn', async ({ authHeader, headers }) => {
+    await expect(probeSubtitles({ url, authHeader })).resolves.toEqual([
+      { index: 0, language: 'eng', codec: 'subrip', name: '' },
+    ])
+    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(spawn).toHaveBeenCalledWith(
+      expect.any(String),
+      ['-hide_banner', ...headers, '-i', url],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    )
+  })
+
+  it.each(cases)('extractSubtitleSrt sends correct $name input headers to spawn', async ({ authHeader, headers }) => {
+    await expect(extractSubtitleSrt({ url, authHeader, track: 2 })).resolves.toBe(srt)
+    expect(spawn).toHaveBeenCalledTimes(1)
+    expect(spawn).toHaveBeenCalledWith(
+      expect.any(String),
+      ['-hide_banner', '-loglevel', 'error', ...headers, '-i', url, '-map', '0:s:2', '-c:s', 'srt', '-f', 'srt', '-'],
+      { stdio: ['ignore', 'pipe', 'pipe'] },
+    )
   })
 })

@@ -123,6 +123,42 @@ describe('deployed WebDAV function entry', () => {
     expect(await text.text()).toBe(subtitle)
   })
 
+  it.each(['list', 'stream', 'subtitle-files', 'subtitle-file'])('returns safe upstream diagnostics through the deployed %s route', async (action) => {
+    const token = await authorize()
+    const originalFetch = globalThis.fetch
+    const privateDetail = 'https://user:private-password@media.invalid/video?token=private-token'
+    const failure = new TypeError('fetch failed', { cause: Object.assign(new Error(privateDetail), { code: 'ECONNRESET' }) })
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+      if (String(url).startsWith(upstream + '/')) return Promise.reject(failure)
+      return originalFetch(url, options)
+    })
+    try {
+      const query = new URLSearchParams({ action, token, path: action === 'subtitle-file' ? '/dav/Episode01.zh.ass' : '/dav/Episode01.mkv' })
+      const response = await fetch(api + '/function?' + query, { headers: { Range: 'bytes=0-0' } })
+      expect(response.status).toBe(502)
+      expect(response.headers.get('cache-control')).toBe('no-store')
+      const text = await response.text()
+      expect(JSON.parse(text)).toEqual({ code: 'WEBDAV_UPSTREAM_NETWORK_ERROR', message: 'WebDAV 上游网络请求失败（ECONNRESET）。' })
+      for (const secret of [token, 'private-password', 'private-token', 'media.invalid']) expect(text).not.toContain(secret)
+    } finally { spy.mockRestore() }
+  })
+
+  it('returns a safe timeout diagnostic when connecting to the upstream', async () => {
+    const originalFetch = globalThis.fetch
+    const spy = vi.spyOn(globalThis, 'fetch').mockImplementation((url, options) => {
+      if (String(url).startsWith(upstream + '/')) return Promise.reject(new DOMException('secret upstream URL', 'TimeoutError'))
+      return originalFetch(url, options)
+    })
+    try {
+      const response = await fetch(api + '/api/webdav/authorize', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ url: upstream + '/dav/', ...credentials }),
+      })
+      expect(response.status).toBe(504)
+      expect(await response.json()).toEqual({ code: 'WEBDAV_UPSTREAM_TIMEOUT', message: 'WebDAV 上游请求超时或已中止（TIMEOUT）。' })
+    } finally { spy.mockRestore() }
+  })
+
   it('returns a useful configuration error when a serverless deployment has no stable secret', async () => {
     const unconfigured = await listen(createApp({ webdavSessionSecret: '', requirePersistentWebdavSecret: true }))
     const response = await fetch(unconfigured + '/api/webdav/authorize', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ url: upstream + '/dav/' }) })

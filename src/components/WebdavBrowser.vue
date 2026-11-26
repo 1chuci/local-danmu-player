@@ -8,7 +8,7 @@ import type { WebdavEntry } from '../types'
 const props = defineProps<{ t: (key: string, params?: Record<string, string | number>) => string }>()
 const emit = defineEmits<{ close: []; play: [entry: WebdavEntry, token: string, playlist: WebdavEntry[]] }>()
 
-const { config, configured, token, checked, connecting, loading, error, path, entries, breadcrumb, canGoUp, check, connect, disconnect, load, enter, goUp, refresh, retry } = useWebdav({ t: props.t })
+const { config, configured, token, checked, connecting, loading, refreshing, error, path, entries, breadcrumb, canGoUp, check, connect, disconnect, load, enter, goUp, refresh, retry } = useWebdav({ t: props.t })
 
 const nameFilter = ref('')
 const videosOnly = ref(false)
@@ -110,11 +110,12 @@ onMounted(async () => {
           </label>
         </div>
         <p v-if="busy" class="muted" role="status">{{ t('loading') }}</p>
+        <p v-else-if="refreshing" class="muted" role="status">{{ t('webdavRefreshing') }}</p>
         <div v-if="error" class="webdav-load-error">
           <p class="webdav-error" role="alert">{{ error }}</p>
           <button class="outline" :disabled="busy" @click="retry">{{ props.t('webdavRetry') }}</button>
         </div>
-        <div v-if="filteredEntries.length" class="list webdav-list" :aria-busy="busy">
+        <div v-if="filteredEntries.length" class="list webdav-list" :aria-busy="busy || refreshing">
           <button
             v-for="entry in filteredEntries" :key="entry.path"
             :disabled="busy || (!entry.isDirectory && !isVideo(entry))"

@@ -97,6 +97,34 @@ export function webdavStreamUrl(token: string, path: string) {
   return `/api/webdav/stream?${query.toString()}`
 }
 
+// Only run after a media error: get a readable HTTP error without downloading video.
+export async function diagnoseWebdavStream(token: string, path: string, signal?: AbortSignal): Promise<void> {
+  const controller = new AbortController()
+  const cancel = () => controller.abort(signal?.reason)
+  signal?.addEventListener('abort', cancel, { once: true })
+  if (signal?.aborted) cancel()
+  const timer = setTimeout(() => controller.abort(), 15000)
+  let response: Response | undefined
+  try {
+    controller.signal.throwIfAborted()
+    response = await fetch(webdavStreamUrl(token, path), {
+      headers: { Range: 'bytes=0-0' }, signal: controller.signal,
+    })
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}))
+      throw new ApiError(data.message || `请求失败 (${response.status})`, response.status, data.code)
+    }
+  } catch (error) {
+    if (signal?.aborted) throw signal.reason
+    if (controller.signal.aborted) throw new Error('视频流诊断请求超时，请重试')
+    throw error
+  } finally {
+    clearTimeout(timer)
+    signal?.removeEventListener('abort', cancel)
+    await response?.body?.cancel().catch(() => {})
+  }
+}
+
 export async function matchWebdavVideo(input: { fileName: string }) {
   return request<{ isMatched: boolean; matches: MatchResult[] }>('/api/webdav/match', {
     method: 'POST',
