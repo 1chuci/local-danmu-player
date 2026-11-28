@@ -1,7 +1,65 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { ApiError, diagnoseWebdavStream } from './api'
+import { ApiError, diagnoseWebdavStream, webdavSubtitleTracks, webdavSubtitleSrt, webdavSubtitleFileText } from './api'
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
+
+describe('WebDAV subtitle metadata requests', () => {
+  it('sibling cancellation prevents a superseded response from becoming a success', async () => {
+    const controller = new AbortController()
+    const reason = new DOMException('replaced selection', 'AbortError')
+    let respond!: (response: Response) => void
+    vi.stubGlobal('fetch', vi.fn(() => new Promise<Response>(resolve => { respond = resolve })))
+    const outcome = webdavSubtitleFileText('t', '/old.srt', controller.signal).then(value => ({ value, error: undefined }), error => ({ error }))
+    controller.abort(reason)
+    respond(new Response('old subtitle'))
+    expect((await outcome).error).toBe(reason)
+  })
+
+  it('sends original ordinal plus track identity and opaque source revision', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response('subtitle'))
+    vi.stubGlobal('fetch', fetchMock)
+    await webdavSubtitleSrt('test-token', '/dav/A#?.mkv', 2, { trackNumber: 37, sourceRevision: 'a'.repeat(64) })
+    const url = new URL(fetchMock.mock.calls[0][0], 'https://fixture.test')
+    expect(url.searchParams.get('track')).toBe('2')
+    expect(url.searchParams.get('trackNumber')).toBe('37')
+    expect(url.searchParams.get('revision')).toBe('a'.repeat(64))
+    expect(url.searchParams.get('path')).toBe('/dav/A#?.mkv')
+  })
+  it.each(['metadata', 'text'])('preserves caller cancellation for %s', async kind => {
+    const controller = new AbortController()
+    vi.stubGlobal('fetch', vi.fn((_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+    })))
+    const reason = new DOMException('changed source', 'AbortError')
+    const promise = kind === 'metadata' ? webdavSubtitleTracks('t', '/v.mkv', controller.signal) : webdavSubtitleSrt('t', '/v.mkv', 0, { signal: controller.signal })
+    const result = expect(promise).rejects.toBe(reason)
+    controller.abort(reason)
+    await result
+  })
+  it('does not turn cancellation during metadata decoding into an empty success', async () => {
+    const controller = new AbortController()
+    const reason = new DOMException('changed source', 'AbortError')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, json: () => {
+      controller.abort(reason)
+      return Promise.reject(reason)
+    } }))
+    await expect(webdavSubtitleTracks('t', '/v.mkv', controller.signal)).rejects.toBe(reason)
+  })
+  it('preserves source-change errors for track-list recovery', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ code: 'MKV_SOURCE_CHANGED', message: 'Source changed' }), { status: 409 })))
+    await expect(webdavSubtitleSrt('t', '/v.mkv', 0)).rejects.toMatchObject({ name: 'ApiError', status: 409, code: 'MKV_SOURCE_CHANGED' })
+  })
+  it('keeps the existing sixty-second timeout distinct from user cancellation', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', vi.fn((_url, init) => new Promise((_resolve, reject) => {
+      init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true })
+    })))
+    const result = expect(webdavSubtitleTracks('t', '/v.mkv')).rejects.toThrow('请求超时，请重试')
+    await vi.advanceTimersByTimeAsync(60000)
+    await result
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
 
 describe('diagnoseWebdavStream', () => {
   it('requests only the first byte and cancels the body even if Range is ignored', async () => {

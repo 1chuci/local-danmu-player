@@ -5,7 +5,7 @@ import DanmakuSources from './components/DanmakuSources.vue'
 import SubtitleOverlay from './components/SubtitleOverlay.vue'
 import WebdavBrowser from './components/WebdavBrowser.vue'
 import AppIcon from './components/AppIcon.vue'
-import { getConfig, matchVideo, matchWebdavVideo, searchEpisodes, webdavStreamUrl, diagnoseWebdavStream, webdavSubtitleFiles, webdavSubtitleFileText, webdavSubtitleTracks, webdavSubtitleSrt } from './lib/api'
+import { ApiError, getConfig, matchVideo, matchWebdavVideo, searchEpisodes, webdavStreamUrl, diagnoseWebdavStream, webdavSubtitleFiles, webdavSubtitleFileText, webdavSubtitleTracks, webdavSubtitleSrt } from './lib/api'
 import { demoComments } from './lib/danmaku'
 import { languageOptions, translate } from './lib/i18n'
 import { formatTime as time } from './lib/format'
@@ -52,6 +52,24 @@ const siblingSubtitleChecked = ref(false)
 const subtitleTracksLoading = ref(false)
 const subtitleTracksChecked = ref(false)
 const subtitleTracksError = ref('')
+const remoteSubtitleLoading = ref(false)
+let subtitleTracksController: AbortController | undefined
+let subtitleTextController: AbortController | undefined
+let siblingSubtitleController: AbortController | undefined
+
+function cancelRemoteSubtitleText() {
+  subtitleTextController?.abort()
+  siblingSubtitleController?.abort()
+  subtitleTextController = undefined
+  siblingSubtitleController = undefined
+  remoteSubtitleLoading.value = false
+}
+
+function cancelWebdavSubtitleRequests() {
+  subtitleTracksController?.abort()
+  subtitleTracksController = undefined
+  cancelRemoteSubtitleText()
+}
 const showSubtitleMenu = ref(false)
 const subtitleMenuButton = ref<HTMLButtonElement>()
 const subtitleMenu = ref<HTMLElement>()
@@ -150,6 +168,7 @@ async function choose(videoFile?: File) {
   }
   error.value = ''
   cancelPlaybackProbe()
+  cancelWebdavSubtitleRequests()
   persistProgress()
   if (url.value) URL.revokeObjectURL(url.value)
   file.value = videoFile
@@ -290,6 +309,7 @@ function playWebdavEpisode(entry: WebdavEntry) {
 async function openRemoteVideo(entry: WebdavEntry, token: string, autoplay = false) {
   error.value = ''
   cancelPlaybackProbe()
+  cancelWebdavSubtitleRequests()
   persistProgress()
   if (url.value) URL.revokeObjectURL(url.value)
   file.value = undefined
@@ -402,6 +422,7 @@ function toggleDanmaku() {
 
 function chooseSubtitleFile(event: Event) {
   const target = event.target as HTMLInputElement
+  if (target.files?.[0]) cancelRemoteSubtitleText()
   loadExternalSubtitleFile(target.files?.[0])
   target.value = ''
 }
@@ -446,7 +467,8 @@ function trackLabel(track: SubtitleTrack) {
   const name = track.name?.trim()
   const lang = track.language && track.language !== 'und' ? ` · ${track.language}` : ''
   const codec = track.codec ? ` · ${track.codec}` : ''
-  return name ? `${name}${lang}` : `${t('subtitleTrack')} ${track.index + 1}${lang}${codec}`
+  const label = name ? `${name}${lang}` : `${t('subtitleTrack')} ${track.index + 1}${lang}${codec}`
+  return track.supported === false ? `${label} · ${t('unsupportedSubtitleTrack')}` : label
 }
 
 async function loadSubtitleTracks() {
@@ -454,21 +476,24 @@ async function loadSubtitleTracks() {
   const source = webdavSource.value
   const token = webdavToken.value
   const requestToken = identifyToken
+  const controller = new AbortController()
+  subtitleTracksController = controller
   subtitleTracksLoading.value = true
   subtitleTracksChecked.value = false
   subtitleTracksError.value = ''
   try {
-    const result = await webdavSubtitleTracks(token, source.path)
-    if (requestToken !== identifyToken || webdavSource.value !== source) return
+    const result = await webdavSubtitleTracks(token, source.path, controller.signal)
+    if (controller.signal.aborted || requestToken !== identifyToken || webdavSource.value !== source) return
     subtitleTracks.value = result.tracks || []
     subtitleTracksChecked.value = true
   } catch (exception) {
-    if (requestToken === identifyToken && webdavSource.value === source) {
+    if (!controller.signal.aborted && requestToken === identifyToken && webdavSource.value === source) {
       subtitleTracks.value = []
       subtitleTracksError.value = exception instanceof Error ? exception.message : t('subtitleFailed')
     }
   } finally {
-    if (requestToken === identifyToken) {
+    if (subtitleTracksController === controller) subtitleTracksController = undefined
+    if (!controller.signal.aborted && requestToken === identifyToken) {
       subtitleTracksLoading.value = false
       if (showSubtitleMenu.value) void nextTick(positionSubtitleMenu)
     }
@@ -499,25 +524,49 @@ async function pickWebdavSiblingSubtitle(entry: WebdavEntry) {
   if (!webdavToken.value || !webdavSource.value) return
   const source = webdavSource.value
   const token = webdavToken.value
+  cancelRemoteSubtitleText()
+  const controller = new AbortController()
+  siblingSubtitleController = controller
   showSubtitleMenu.value = false
   try {
-    const text = await webdavSubtitleFileText(token, entry.path)
-    if (webdavSource.value !== source) return
+    const text = await webdavSubtitleFileText(token, entry.path, controller.signal)
+    if (controller.signal.aborted || siblingSubtitleController !== controller || webdavSource.value !== source) return
+    siblingSubtitleController = undefined
     await loadExternalSubtitleFile(new File([text], entry.name, { type: 'text/plain' }))
   } catch (exception) {
-    if (webdavSource.value === source) error.value = exception instanceof Error ? exception.message : t('subtitleFailed')
+    if (!controller.signal.aborted && webdavSource.value === source) error.value = exception instanceof Error ? exception.message : t('subtitleFailed')
+  } finally {
+    if (siblingSubtitleController === controller) siblingSubtitleController = undefined
   }
 }
 
 async function pickSubtitleTrack(track: SubtitleTrack) {
-  if (!webdavSource.value || !webdavToken.value) return
+  if (!webdavSource.value || !webdavToken.value || track.supported === false) return
   const source = webdavSource.value
+  cancelRemoteSubtitleText()
+  const controller = new AbortController()
+  subtitleTextController = controller
+  remoteSubtitleLoading.value = true
   showSubtitleMenu.value = false
   try {
-    const srt = await webdavSubtitleSrt(webdavToken.value, source.path, track.index)
-    if (webdavSource.value === source) await loadSrtText(srt)
+    const srt = await webdavSubtitleSrt(webdavToken.value, source.path, track.index, {
+      signal: controller.signal, trackNumber: track.trackNumber, sourceRevision: track.sourceRevision,
+    })
+    if (!controller.signal.aborted && webdavSource.value === source) await loadSrtText(srt)
   } catch (exception) {
-    if (webdavSource.value === source) error.value = exception instanceof Error ? exception.message : t('subtitleFailed')
+    if (!controller.signal.aborted && webdavSource.value === source) {
+      error.value = exception instanceof Error ? exception.message : t('subtitleFailed')
+      if (exception instanceof ApiError && exception.code === 'MKV_SOURCE_CHANGED') {
+        subtitleTracks.value = []
+        subtitleTracksChecked.value = false
+        void loadSubtitleTracks()
+      }
+    }
+  } finally {
+    if (subtitleTextController === controller) {
+      subtitleTextController = undefined
+      remoteSubtitleLoading.value = false
+    }
   }
 }
 
@@ -629,6 +678,7 @@ async function drop(event: DragEvent) {
       return
     }
     if (subs.length === 1) {
+      cancelRemoteSubtitleText()
       loadExternalSubtitleFile(subs[0])
       return
     }
@@ -762,6 +812,7 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   cancelPlaybackProbe()
+  cancelWebdavSubtitleRequests()
   if (url.value) URL.revokeObjectURL(url.value)
   window.removeEventListener('keydown', handleKeydown)
   window.removeEventListener('resize', positionSubtitleMenu)
@@ -838,7 +889,7 @@ onBeforeUnmount(() => {
                       <button v-else type="button" role="menuitem" @click="loadWebdavSiblingSubtitles()">{{ t('detectSiblingSubtitles') }}</button>
                     </template>
                     <div class="menu-divider">{{ t('embeddedSubtitles') }}</div>
-                    <button v-for="track in subtitleTracks" :key="track.index" type="button" role="menuitem" @click="pickSubtitleTrack(track)">{{ trackLabel(track) }}</button>
+                    <button v-for="track in subtitleTracks" :key="track.index" type="button" role="menuitem" :disabled="track.supported === false" @click="pickSubtitleTrack(track)">{{ trackLabel(track) }}</button>
                     <button v-if="subtitleTracksLoading" type="button" role="menuitem" disabled>{{ t('loading') }}</button>
                     <template v-if="webdavSource && !subtitleTracksLoading && !subtitleTracks.length">
                       <p v-if="subtitleTracksError" class="subtitle-track-error" role="status">{{ t('subtitleDetectionFailed', { message: subtitleTracksError }) }}</p>
@@ -856,6 +907,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
         </div>
+        <p v-if="remoteSubtitleLoading" role="status">{{ t('extractingSubtitleTrack') }}</p>
         <div class="now"><div class="now-title"><div class="now-meta"><span class="source-badge">{{ webdavSource ? 'WebDAV' : t('localVideo') }}</span><small>{{ file || webdavSource ? t('nowPlaying') : t('readyToPlay') }}</small></div><h2>{{ title }}</h2></div><div class="now-actions"><button class="outline" @click="input?.click()"><AppIcon name="video" />{{ t('changeVideo') }}</button><button class="outline" @click="showWebdav = true"><AppIcon name="cloud" />{{ t('webdavOpen') }}</button></div></div>
         <input ref="input" hidden type="file" accept="video/*,.mkv,.avi,.mov,.m4v,.ts" @change="choose(($event.target as HTMLInputElement).files?.[0])" />
         <input ref="folderInput" hidden type="file" webkitdirectory @change="chooseFolderFromInput" />

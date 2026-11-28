@@ -9,6 +9,14 @@ import { filterSiblingSubtitleEntries } from './sibling-subtitles.mjs'
 import { createWebdavSessions } from './webdav-sessions.mjs'
 import { normalizeWebdavNetworkError } from './webdav-errors.mjs'
 
+function setMetadataTiming(response, stats) {
+  const timing = []
+  if (typeof stats.durationMs === 'number' && Number.isFinite(stats.durationMs) && stats.durationMs >= 0) timing.push('mkv_metadata;dur=' + stats.durationMs.toFixed(1))
+  if (typeof stats.requests === 'number' && Number.isFinite(stats.requests) && stats.requests >= 0) timing.push('mkv_requests;desc="' + Math.floor(stats.requests) + '"')
+  if (typeof stats.bytes === 'number' && Number.isFinite(stats.bytes) && stats.bytes >= 0) timing.push('mkv_bytes;desc="' + Math.floor(stats.bytes) + '"')
+  if (!response.destroyed && timing.length) response.setHeader('Server-Timing', timing.join(', '))
+}
+
 export function createApp({
   webdavSessionSecret = process.env.WEBDAV_SESSION_SECRET || process.env.DANDANPLAY_APP_SECRET,
   requirePersistentWebdavSecret = process.env.VERCEL === '1',
@@ -179,23 +187,22 @@ export function createApp({
     if (!credentials) return response.status(401).json({ code: 'WEBDAV_SESSION_EXPIRED', message: 'WebDAV 会话已过期，请重新连接' })
     const path = typeof request.query.path === 'string' ? request.query.path : ''
     if (!path) return response.status(400).json({ message: '缺少文件路径' })
+    const controller = new AbortController()
+    const abort = () => { if (!response.writableEnded) controller.abort() }
+    response.once('close', abort)
     try {
       const media = createWebdavClient(credentials).mediaLocation(path)
       let tracks
       if (/\.(mkv|webm)$/i.test(path)) {
-        try {
-          tracks = await listMkvSubtitleTracks(media.url, media.authHeader)
-        } catch (error) {
-          console.error('[subtitle-tracks] MKV Range 提取失败，回退 ffmpeg：', error?.message || error)
-          tracks = await probeSubtitles(media)
-        }
-      } else {
-        tracks = await probeSubtitles(media)
-      }
-      response.json({ tracks })
+        tracks = await listMkvSubtitleTracks(media.url, media.authHeader, {
+          signal: controller.signal,
+          onDiagnostics: stats => setMetadataTiming(response, stats),
+        })
+      } else tracks = await probeSubtitles({ ...media, signal: controller.signal })
+      if (!controller.signal.aborted && !response.destroyed) response.json({ tracks })
     } catch (error) {
-      next(error)
-    }
+      if (!controller.signal.aborted && !response.destroyed) next(error)
+    } finally { response.off('close', abort) }
   })
 
   app.get('/api/webdav/subtitle-files', async (request, response, next) => {
@@ -229,26 +236,30 @@ export function createApp({
     if (!credentials) return response.status(401).json({ code: 'WEBDAV_SESSION_EXPIRED', message: 'WebDAV 会话已过期，请重新连接' })
     const path = typeof request.query.path === 'string' ? request.query.path : ''
     const track = Number(request.query.track)
+    const trackNumber = request.query.trackNumber === undefined ? undefined : Number(request.query.trackNumber)
+    const expectedRevision = request.query.revision
     if (!path) return response.status(400).json({ message: '缺少文件路径' })
-    if (!Number.isInteger(track) || track < 0) return response.status(400).json({ message: '字幕轨道编号无效' })
+    if (!Number.isSafeInteger(track) || track < 0) return response.status(400).json({ message: '字幕轨道编号无效' })
+    if (trackNumber !== undefined && (!Number.isSafeInteger(trackNumber) || trackNumber <= 0)) return response.status(400).json({ message: '字幕轨道编号无效' })
+    if (expectedRevision !== undefined && (typeof expectedRevision !== 'string' || !/^[a-zA-Z0-9._:-]{1,128}$/.test(expectedRevision))) return response.status(400).json({ message: '字幕源版本无效' })
+    const controller = new AbortController()
+    const abort = () => { if (!response.writableEnded) controller.abort() }
+    response.once('close', abort)
     try {
       const media = createWebdavClient(credentials).mediaLocation(path)
       let srt
       if (/\.(mkv|webm)$/i.test(path)) {
         try {
-          srt = await extractMkvSubtitleSrt(media.url, media.authHeader, track)
+          srt = await extractMkvSubtitleSrt(media.url, media.authHeader, track, { signal: controller.signal, trackNumber, expectedRevision, onDiagnostics: stats => setMetadataTiming(response, stats) })
         } catch (error) {
-          if (error.code === 'MKV_TRACK_NOT_FOUND') throw error
-          console.error('[subtitle] MKV Range 提取失败，回退 ffmpeg：', error?.message || error)
-          srt = await extractSubtitleSrt({ ...media, track })
+          if (controller.signal.aborted || ['MKV_TRACK_NOT_FOUND', 'MKV_SOURCE_CHANGED', 'MKV_SUBTITLE_UNSUPPORTED'].includes(error.code) || error.code?.startsWith('MKV_METADATA_') || error.name === 'AbortError' || error.name === 'TimeoutError') throw error
+          srt = await extractSubtitleSrt({ ...media, track, signal: controller.signal })
         }
-      } else {
-        srt = await extractSubtitleSrt({ ...media, track })
-      }
-      response.type('text/plain; charset=utf-8').send(srt)
+      } else srt = await extractSubtitleSrt({ ...media, track, signal: controller.signal })
+      if (!controller.signal.aborted && !response.destroyed) response.type('text/plain; charset=utf-8').send(srt)
     } catch (error) {
-      next(error)
-    }
+      if (!controller.signal.aborted && !response.destroyed) next(error)
+    } finally { response.off('close', abort) }
   })
 
   app.use((error, request, response, _next) => {

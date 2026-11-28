@@ -2,22 +2,16 @@ import { extractSubtitles, MkvParseError, RangeNotSupportedError } from '@cryguy
 import { createWriteStream, unlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { randomUUID } from 'node:crypto'
+import { randomUUID, createHash } from 'node:crypto'
+import { pipeline } from 'node:stream/promises'
+import { probeMkvSubtitleMetadata } from './mkv-metadata.mjs'
+import { joinSubtitleWork } from './subtitle-work.mjs'
 import { Readable } from 'node:stream'
 import { probeLocalFile, extractLocalFileSrt } from './ffmpeg.mjs'
 
-// 参考 GitHub 开源方案 @cryguy/mkv-subtitle-extractor 的原理：
-// 用 HTTP Range 请求只读取 EBML 头部/SeekHead/Tracks/Cues，按需抓取字幕块，
-// 带宽通常仅为整文件的 ~3%，不依赖 ffmpeg，对认证 WebDAV 更可靠。
-//
-// 真实文件(Hyouka.S01E01.mkv 1.5GB)实测的教训：
-// - 有字幕 Cue 的文件走 readTargetedBlocks，只需 ~29MB(1.9%)、~919 次 32KB 请求。
-// - 若按 4MB 大块缓存，散列的 32KB 请求会把整文件每一段都下载一遍(实测 2.5GB，
-//   比整文件还多)，反而把网盘拖成"一直加载中"。所以这里改为"精确转发 Range"，
-//   不做大块放大，下载量回到 ~29MB。
-// - 没有字幕 Cue 的文件(mkvmerge 默认不写)走 linearScan，逐 cluster 顺序读，
-//   需要读 ~14% 字节并产生海量请求。这种情况靠预算兜底：超过预算就改
-//   "完整下载到临时文件 + 本地 ffmpeg"，避免 RTT 累加把请求拖死。
+// 轨道列表由 mkv-metadata 只读 SeekHead/Tracks；以下预算仅用于选轨后的正文。
+// 单个1.5GB样片的正文曾读约29MB/919次Range，不代表其他MKV的开销。
+// 没有字幕Cue的文件仍沿用预算超限后下载临时文件的既有正文回退。
 const BUDGET_BYTES = 150 * 1024 * 1024
 const BUDGET_MS = 120000
 
@@ -38,13 +32,14 @@ export function createRangeCachingFetcher(authHeader, options = {}) {
   const cache = new Map() // "start-end" -> Uint8Array
 
   return async (url, init = {}) => {
+    options.signal?.throwIfAborted()
     if (Date.now() - startedAt > budgetMs) throw new RangeBudgetExceededError()
     if (downloadedBytes > budgetBytes) throw new RangeBudgetExceededError()
 
     const rangeHeader = init.headers && (init.headers.Range || init.headers.range)
     const match = /bytes=(\d+)-(\d*)/i.exec(String(rangeHeader || ''))
     if (!match) {
-      return fetch(url, { ...init, headers: { ...headers, ...(init.headers || {}) } })
+      return fetch(url, { ...init, headers: { ...headers, ...(init.headers || {}) }, signal: options.signal || init.signal })
     }
     const start = Number(match[1])
     const requestedEnd = match[2] ? Number(match[2]) : (totalSize != null ? totalSize - 1 : start + 65536 - 1)
@@ -56,7 +51,7 @@ export function createRangeCachingFetcher(authHeader, options = {}) {
       const response = await fetch(url, {
         method: 'GET',
         headers: { ...headers, ...(init.headers || {}), Range: 'bytes=' + start + '-' + end },
-        signal: init.signal || AbortSignal.timeout(120000),
+        signal: AbortSignal.any([options.signal, init.signal, AbortSignal.timeout(120000)].filter(Boolean)),
       })
       if (response.status !== 206) return response
       const buffer = await response.arrayBuffer()
@@ -88,6 +83,45 @@ export function createRangeCachingFetcher(authHeader, options = {}) {
 const CACHE_TTL = 5 * 60 * 1000
 const CACHE_MAX = 20
 const subtitleCache = new Map()
+const metadataCache = new Map()
+const metadataPending = new Map()
+const extractionPending = new Map()
+const METADATA_TTL = 30000
+const CACHE_BYTES = 32 * 1024 * 1024
+
+function sourceKey(url, authHeader) {
+  return createHash('sha256').update(JSON.stringify([url, authHeader || ''])).digest('hex')
+}
+
+function putCache(cache, key, value, ttl) {
+  const now = Date.now()
+  for (const [id, item] of cache) if (now - item.fetchedAt >= ttl) cache.delete(id)
+  cache.delete(key)
+  cache.set(key, { ...value, fetchedAt: now })
+  while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value)
+}
+
+async function obtainMetadata(url, authHeader, options = {}, fresh = false) {
+  options.signal?.throwIfAborted()
+  const key = sourceKey(url, authHeader)
+  const cached = metadataCache.get(key)
+  if (!fresh && cached && Date.now() - cached.fetchedAt < METADATA_TTL) {
+    options.onDiagnostics?.({ durationMs: 0, requests: 0, bytes: 0, cacheHit: true })
+    return cached
+  }
+  const entry = await joinSubtitleWork(metadataPending, key, options.signal, async signal => {
+    const result = await probeMkvSubtitleMetadata(url, authHeader, { signal })
+    signal.throwIfAborted()
+    putCache(metadataCache, key, result, METADATA_TTL)
+    return result
+  })
+  options.onDiagnostics?.({ ...entry.stats, cacheHit: false })
+  return entry
+}
+
+function sourceChangedError() {
+  return Object.assign(new Error('视频文件已变更，请重新检测字幕轨道'), { code: 'MKV_SOURCE_CHANGED', status: 409 })
+}
 
 function trackToSrt(track) {
   const raw = Buffer.from(track.output.subtitle).toString('utf8')
@@ -97,22 +131,26 @@ function trackToSrt(track) {
   return raw
 }
 
-function readCache(url) {
-  const entry = subtitleCache.get(url)
+function readCache(key) {
+  const entry = subtitleCache.get(key)
   if (!entry) return null
-  if (Date.now() - entry.fetchedAt > CACHE_TTL) {
-    subtitleCache.delete(url)
+  if (Date.now() - entry.fetchedAt >= CACHE_TTL) {
+    subtitleCache.delete(key)
     return null
   }
   return entry
 }
 
-function writeCache(url, tracks, srtByTrack) {
-  if (subtitleCache.size >= CACHE_MAX) {
+function writeCache(key, entry) {
+  const bytes = [...entry.srtByTrack.values()].reduce((sum, srt) => sum + Buffer.byteLength(srt), 0)
+  if (bytes > CACHE_BYTES) return
+  putCache(subtitleCache, key, { ...entry, bytes }, CACHE_TTL)
+  let total = [...subtitleCache.values()].reduce((sum, item) => sum + item.bytes, 0)
+  while (total > CACHE_BYTES) {
     const oldest = subtitleCache.keys().next().value
+    total -= subtitleCache.get(oldest).bytes
     subtitleCache.delete(oldest)
   }
-  subtitleCache.set(url, { tracks, srtByTrack, fetchedAt: Date.now() })
 }
 
 function toFriendlyError(error) {
@@ -123,7 +161,7 @@ function toFriendlyError(error) {
     return friendly
   }
   if (error instanceof MkvParseError) {
-    const friendly = new Error('MKV 解析失败：' + error.message)
+    const friendly = new Error('MKV 字幕解析失败，请确认文件完整性或使用外置字幕')
     friendly.code = 'MKV_PARSE_FAILED'
     friendly.status = 502
     return friendly
@@ -131,16 +169,13 @@ function toFriendlyError(error) {
   return error
 }
 
-async function extractAll(url, authHeader) {
-  const startedAt = Date.now()
+async function extractAll(url, authHeader, signal) {
+  signal?.throwIfAborted()
+  const controller = new AbortController()
+  const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal
   try {
-    const result = await extractSubtitles(url, { fetch: createRangeCachingFetcher(authHeader), concurrency: 8 })
-    console.log('[mkv-subtitles] ' + result.length + ' tracks, ' + (Date.now() - startedAt) + 'ms, ' + url)
-    return result
-  } catch (error) {
-    console.error('[mkv-subtitles] failed in ' + (Date.now() - startedAt) + 'ms: ' + (error?.name || 'Error') + ': ' + (error?.message || String(error)))
-    throw error
-  }
+    return await extractSubtitles(url, { fetch: createRangeCachingFetcher(authHeader, { signal: combined }), concurrency: 8 })
+  } finally { controller.abort() }
 }
 
 function buildResult(result) {
@@ -149,6 +184,7 @@ function buildResult(result) {
     language: track.metadata?.language || 'und',
     codec: track.type,
     name: track.metadata?.trackName || '',
+    trackNumber: track.metadata?.trackNumber,
   }))
   const srtByTrack = new Map()
   for (let i = 0; i < result.length; i += 1) srtByTrack.set(i, trackToSrt(result[i]))
@@ -162,50 +198,55 @@ function trackNotFoundError() {
   return error
 }
 
-async function downloadToTemp(url, authHeader) {
+async function downloadToTemp(url, authHeader, signal) {
   const headers = authHeader ? { Authorization: authHeader } : {}
   const response = await fetch(url, {
     method: 'GET',
     headers,
     redirect: 'follow',
-    signal: AbortSignal.timeout(3600000),
+    signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(3600000)]) : AbortSignal.timeout(3600000),
   })
   if (!response.ok || !response.body) {
+    await response.body?.cancel().catch(() => {})
     const error = new Error('网盘文件下载失败 (' + response.status + ')')
     error.status = response.status || 502
     throw error
   }
   const contentLength = Number(response.headers.get('content-length') || 0)
   if (contentLength > 20 * 1024 * 1024 * 1024) {
+    await response.body.cancel().catch(() => {})
     const error = new Error('文件过大，无法完整下载以提取字幕')
     error.code = 'FILE_TOO_LARGE'
     error.status = 413
     throw error
   }
   const tmpPath = join(tmpdir(), 'danmaku-player-' + randomUUID() + '.mkv')
-  const nodeStream = Readable.fromWeb(response.body)
-  await new Promise((resolve, reject) => {
-    const out = createWriteStream(tmpPath)
-    nodeStream.on('error', reject)
-    out.on('error', reject)
-    out.on('finish', resolve)
-    nodeStream.pipe(out)
-  })
+  try {
+    await pipeline(Readable.fromWeb(response.body), createWriteStream(tmpPath), { signal })
+  } catch (error) {
+    // Only our generated partial download is removed, never a user's file.
+    try { unlinkSync(tmpPath) } catch { /* preserve original failure */ }
+    throw error
+  }
   return tmpPath
 }
 
-async function extractViaDownload(url, authHeader) {
-  const startedAt = Date.now()
-  const filePath = await downloadToTemp(url, authHeader)
+async function extractViaDownload(url, authHeader, signal, metadataTracks) {
+  const filePath = await downloadToTemp(url, authHeader, signal)
   try {
-    const tracks = await probeLocalFile(filePath)
+    signal?.throwIfAborted()
+    const detected = await probeLocalFile(filePath, signal)
     const srtByTrack = new Map()
-    for (let i = 0; i < tracks.length; i += 1) {
-      srtByTrack.set(i, await extractLocalFileSrt(filePath, i))
+    const tracks = metadataTracks.filter(track => track.supported !== false)
+    for (const track of tracks) {
+      signal?.throwIfAborted()
+      // Metadata ordinals include bitmap subtitle streams; FFmpeg's 0:s:N
+      // selector uses that same subtitle-only ordering. Skip bitmap conversion.
+      srtByTrack.set(track.index, await extractLocalFileSrt(filePath, track.index, signal))
     }
-    console.log('[mkv-subtitles] full-download fallback: ' + tracks.length + ' tracks, ' + (Date.now() - startedAt) + 'ms, ' + url)
+    if (detected.length && tracks.some(track => track.index >= detected.length)) throw sourceChangedError()
     return {
-      tracks: tracks.map((track, index) => ({ index, language: track.language || 'und', codec: track.codec, name: track.name || '' })),
+      tracks,
       srtByTrack,
     }
   } finally {
@@ -213,42 +254,54 @@ async function extractViaDownload(url, authHeader) {
   }
 }
 
-async function obtainExtraction(url, authHeader) {
+async function obtainExtraction(url, authHeader, signal, metadataTracks) {
   try {
-    const result = await extractAll(url, authHeader)
+    const result = await extractAll(url, authHeader, signal)
     return buildResult(result)
   } catch (error) {
+    signal?.throwIfAborted()
     if (error instanceof RangeBudgetExceededError || error instanceof RangeNotSupportedError) {
-      console.error('[mkv-subtitles] Range 提取不可用，改用完整下载：' + (error?.message || error))
-      return extractViaDownload(url, authHeader)
+      return extractViaDownload(url, authHeader, signal, metadataTracks)
     }
     throw error
   }
 }
 
-export async function listMkvSubtitleTracks(url, authHeader) {
-  try {
-    let entry = readCache(url)
-    if (!entry) {
-      entry = await obtainExtraction(url, authHeader)
-      writeCache(url, entry.tracks, entry.srtByTrack)
-    }
-    return entry.tracks
-  } catch (error) {
-    throw toFriendlyError(error)
-  }
+export async function listMkvSubtitleTracks(url, authHeader, options = {}) {
+  const entry = await obtainMetadata(url, authHeader, options)
+  return entry.tracks.map(track => ({ ...track, ...(entry.revision ? { sourceRevision: entry.revision } : {}) }))
 }
 
-export async function extractMkvSubtitleSrt(url, authHeader, trackIndex) {
+export async function extractMkvSubtitleSrt(url, authHeader, trackIndex, options = {}) {
   try {
-    const cached = readCache(url)
-    if (cached) {
-      const srt = cached.srtByTrack.get(trackIndex)
-      if (srt === undefined) throw trackNotFoundError()
-      return srt
+    if (!Number.isSafeInteger(trackIndex) || trackIndex < 0) throw trackNotFoundError()
+    // A cached list is only a UI hint; validate current source before serving text.
+    const metadata = await obtainMetadata(url, authHeader, options, true)
+    const selected = metadata.tracks.find(track => track.index === trackIndex)
+    if (!selected) throw trackNotFoundError()
+    if ((options.expectedRevision && metadata.revision !== options.expectedRevision) ||
+        (options.trackNumber != null && options.trackNumber !== selected.trackNumber)) throw sourceChangedError()
+    if (selected.supported === false) {
+      throw Object.assign(new Error('该内嵌字幕为不支持的格式，请使用文字或外置字幕'), { code: 'MKV_SUBTITLE_UNSUPPORTED', status: 422 })
     }
-    const entry = await obtainExtraction(url, authHeader)
-    writeCache(url, entry.tracks, entry.srtByTrack)
+    const key = sourceKey(url, authHeader) + ':' + (metadata.revision || sourceKey(JSON.stringify(metadata.tracks), ''))
+    let entry = metadata.revision ? readCache(key) : null
+    if (!entry) {
+      entry = await joinSubtitleWork(extractionPending, key, options.signal, async signal => {
+        const result = await obtainExtraction(url, authHeader, signal, metadata.tracks)
+        signal.throwIfAborted()
+        for (const track of metadata.tracks) {
+          if (track.supported === false) continue
+          const extracted = result.tracks.find(item => item.index === track.index)
+          if (!extracted || (extracted.trackNumber != null && extracted.trackNumber !== track.trackNumber)) throw sourceChangedError()
+        }
+        // Revalidate after extraction too: never cache mixed versions of a file.
+        const current = await obtainMetadata(url, authHeader, { signal }, true)
+        if (current.revision !== metadata.revision || JSON.stringify(current.tracks) !== JSON.stringify(metadata.tracks)) throw sourceChangedError()
+        if (metadata.revision) writeCache(key, result)
+        return result
+      })
+    }
     const srt = entry.srtByTrack.get(trackIndex)
     if (srt === undefined) throw trackNotFoundError()
     return srt

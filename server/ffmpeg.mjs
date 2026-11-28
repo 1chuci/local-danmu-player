@@ -52,9 +52,10 @@ function readStreamTitle(lines, start) {
   return ''
 }
 
-function spawnOnce(bin, args, timeoutMs) {
+function spawnOnce(bin, args, timeoutMs, signal) {
   return new Promise((resolve, reject) => {
-    const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] })
+    signal?.throwIfAborted()
+    const child = spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'], ...(signal ? { signal } : {}) })
     const stdoutChunks = []
     const stderrChunks = []
     let settled = false
@@ -73,6 +74,7 @@ function spawnOnce(bin, args, timeoutMs) {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (signal?.aborted) { reject(signal.reason); return }
       const wrapped = new Error(error.code === 'ENOENT' ? '未找到 ffmpeg 可执行文件，无法提取内嵌字幕' : `ffmpeg 启动失败: ${error.message}`)
       wrapped.code = 'FFMPEG_UNAVAILABLE'
       wrapped.status = 503
@@ -82,6 +84,7 @@ function spawnOnce(bin, args, timeoutMs) {
       if (settled) return
       settled = true
       clearTimeout(timer)
+      if (signal?.aborted) { reject(signal.reason); return }
       resolve({ code, stdout: Buffer.concat(stdoutChunks), stderr: Buffer.concat(stderrChunks) })
     })
   })
@@ -91,23 +94,24 @@ function authArgs(authHeader) {
   return authHeader ? ['-headers', 'Authorization: ' + authHeader + '\r\n'] : []
 }
 
-async function runWithFallback(args, timeoutMs) {
+async function runWithFallback(args, timeoutMs, signal) {
   const candidates = resolveFfmpegBinary()
   let lastError
   for (const candidate of candidates) {
     try {
-      return await spawnOnce(candidate.bin, args, timeoutMs)
+      return await spawnOnce(candidate.bin, args, timeoutMs, signal)
     } catch (error) {
+      if (signal?.aborted) throw signal.reason
       lastError = error
-      if (error.code !== 'FFMPEG_UNAVAILABLE') throw error
+      if (error?.code !== 'FFMPEG_UNAVAILABLE') throw error
     }
   }
   throw lastError
 }
 
-export async function probeSubtitles({ url, authHeader }) {
+export async function probeSubtitles({ url, authHeader, signal }) {
   const args = ['-hide_banner', ...authArgs(authHeader), '-i', url]
-  const result = await runWithFallback(args, 45000)
+  const result = await runWithFallback(args, 45000, signal)
   const stderr = result.stderr.toString('utf8')
   if (!/Stream #\d+:\d+/.test(stderr)) {
     const tail = stderr.trim().split('\n').filter(Boolean).slice(-2).join(' ')
@@ -119,9 +123,9 @@ export async function probeSubtitles({ url, authHeader }) {
   return parseSubtitleStreams(stderr)
 }
 
-export async function extractSubtitleSrt({ url, authHeader, track }) {
+export async function extractSubtitleSrt({ url, authHeader, track, signal }) {
   const args = ['-hide_banner', '-loglevel', 'error', ...authArgs(authHeader), '-i', url, '-map', `0:s:${track}`, '-c:s', 'srt', '-f', 'srt', '-']
-  const result = await runWithFallback(args, 120000)
+  const result = await runWithFallback(args, 120000, signal)
   if (result.code !== 0 && result.stdout.length === 0) {
     const message = result.stderr.toString('utf8').trim().split('\n').filter(Boolean).pop() || '字幕提取失败'
     const error = new Error(`内嵌字幕提取失败：${message.slice(0, 200)}`)
@@ -132,9 +136,9 @@ export async function extractSubtitleSrt({ url, authHeader, track }) {
   return result.stdout.toString('utf8')
 }
 
-export async function probeLocalFile(filePath) {
+export async function probeLocalFile(filePath, signal) {
   const args = ['-hide_banner', '-i', filePath]
-  const result = await runWithFallback(args, 45000)
+  const result = await runWithFallback(args, 45000, signal)
   const stderr = result.stderr.toString('utf8')
   if (!/Stream #\d+:\d+/.test(stderr)) {
     const tail = stderr.trim().split('\n').filter(Boolean).slice(-2).join(' ')
@@ -146,9 +150,9 @@ export async function probeLocalFile(filePath) {
   return parseSubtitleStreams(stderr)
 }
 
-export async function extractLocalFileSrt(filePath, track) {
+export async function extractLocalFileSrt(filePath, track, signal) {
   const args = ['-hide_banner', '-loglevel', 'error', '-i', filePath, '-map', '0:s:' + track, '-c:s', 'srt', '-f', 'srt', '-']
-  const result = await runWithFallback(args, 120000)
+  const result = await runWithFallback(args, 120000, signal)
   if (result.code !== 0 && result.stdout.length === 0) {
     const message = result.stderr.toString('utf8').trim().split('\n').filter(Boolean).pop() || '字幕提取失败'
     const error = new Error('内嵌字幕提取失败：' + (message.slice(0, 200) || ''))

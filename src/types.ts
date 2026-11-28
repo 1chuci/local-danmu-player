@@ -79,4 +79,7 @@ export interface SubtitleTrack {
   language: string
   codec: string
   name?: string
+  trackNumber?: number
+  sourceRevision?: string
+  supported?: boolean
 }

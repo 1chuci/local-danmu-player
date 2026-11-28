@@ -12,13 +12,19 @@ async function request<T>(url: string, options?: RequestInit): Promise<T> {
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 60000)
   try {
-    const response = await fetch(url, { ...options, signal: controller.signal })
-    const data = await response.json().catch(() => ({}))
+    const signal = options?.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+    const response = await fetch(url, { ...options, signal })
+    const data = await response.json().catch(() => {
+      if (signal.aborted) throw signal.reason
+      return {}
+    })
+    signal.throwIfAborted()
     if (!response.ok) {
       throw new ApiError(data.message || `请求失败 (${response.status})`, response.status, data.code)
     }
     return data as T
   } catch (error) {
+    if (options?.signal?.aborted) throw options.signal.reason
     if (error instanceof DOMException && error.name === 'AbortError') {
       throw new Error('请求超时，请重试')
     }
@@ -138,13 +144,15 @@ export async function webdavSubtitleFiles(token: string, path: string) {
   return request<{ entries: WebdavEntry[] }>(`/api/webdav/subtitle-files?${query.toString()}`)
 }
 
-export async function webdavSubtitleFileText(token: string, path: string) {
+export async function webdavSubtitleFileText(token: string, path: string, callerSignal?: AbortSignal) {
   const query = new URLSearchParams({ token, path })
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 60000)
+  const signal = callerSignal ? AbortSignal.any([callerSignal, controller.signal]) : controller.signal
   try {
-    const response = await fetch(`/api/webdav/subtitle-file?${query.toString()}`, { signal: controller.signal })
+    const response = await fetch(`/api/webdav/subtitle-file?${query.toString()}`, { signal })
     const bytes = new Uint8Array(await response.arrayBuffer())
+    signal.throwIfAborted()
     if (!response.ok) {
       const text = new TextDecoder().decode(bytes)
       let message = `请求失败 (${response.status})`
@@ -153,6 +161,7 @@ export async function webdavSubtitleFileText(token: string, path: string) {
     }
     return decodeSubtitleText(bytes)
   } catch (error) {
+    if (callerSignal?.aborted) throw callerSignal.reason
     if (error instanceof DOMException && error.name === 'AbortError') throw new Error('字幕文件读取超时，请重试')
     throw error
   } finally {
@@ -160,30 +169,37 @@ export async function webdavSubtitleFileText(token: string, path: string) {
   }
 }
 
-export async function webdavSubtitleTracks(token: string, path: string) {
+export async function webdavSubtitleTracks(token: string, path: string, signal?: AbortSignal) {
   const query = new URLSearchParams({ token, path })
-  return request<{ tracks: SubtitleTrack[] }>(`/api/webdav/subtitle-tracks?${query.toString()}`)
+  return request<{ tracks: SubtitleTrack[] }>(`/api/webdav/subtitle-tracks?${query.toString()}`, { signal })
 }
 
-export async function webdavSubtitleSrt(token: string, path: string, track: number) {
+export async function webdavSubtitleSrt(token: string, path: string, track: number, options: { signal?: AbortSignal; trackNumber?: number; sourceRevision?: string } = {}) {
   const query = new URLSearchParams({ token, path, track: String(track) })
+  if (options.trackNumber !== undefined) query.set('trackNumber', String(options.trackNumber))
+  if (options.sourceRevision) query.set('revision', options.sourceRevision)
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), 60000)
   try {
-    const response = await fetch(`/api/webdav/subtitle?${query.toString()}`, { signal: controller.signal })
+    const signal = options.signal ? AbortSignal.any([options.signal, controller.signal]) : controller.signal
+    const response = await fetch(`/api/webdav/subtitle?${query.toString()}`, { signal })
     const text = await response.text()
+    signal.throwIfAborted()
     if (!response.ok) {
       let message = `请求失败 (${response.status})`
+      let code: string | undefined
       try {
         const data = JSON.parse(text)
         if (data && data.message) message = data.message
+        if (typeof data?.code === 'string') code = data.code
       } catch {
         // 非 JSON 响应，保留默认信息
       }
-      throw new Error(message)
+      throw new ApiError(message, response.status, code)
     }
     return text
   } catch (error) {
+    if (options.signal?.aborted) throw options.signal.reason
     if (error instanceof DOMException && error.name === 'AbortError') {
       throw new Error('字幕提取超时，请重试')
     }
