@@ -2220,8 +2220,14 @@ body {
 }
 
 *::-webkit-scrollbar {
-  width: 12px;
-  height: 12px;
+  width: 8px;
+  height: 8px;
+}
+
+*::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
 }
 
 *::-webkit-scrollbar-track,
@@ -2231,7 +2237,7 @@ body {
 
 *::-webkit-scrollbar-thumb {
   min-height: 36px;
-  border: 3px solid transparent;
+  border: 2px solid transparent;
   border-radius: 999px;
   background: linear-gradient(180deg, rgba(123, 150, 190, 0.55), rgba(92, 121, 164, 0.4));
   background-clip: padding-box;
