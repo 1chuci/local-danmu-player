@@ -2212,3 +2212,37 @@ body {
 .settings-range input[type='range']:active::-moz-range-thumb {
   transform: scale(1.02);
 }
+
+:root,
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(107, 132, 171, 0.42) transparent;
+}
+
+*::-webkit-scrollbar {
+  width: 12px;
+  height: 12px;
+}
+
+*::-webkit-scrollbar-track,
+*::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+*::-webkit-scrollbar-thumb {
+  min-height: 36px;
+  border: 3px solid transparent;
+  border-radius: 999px;
+  background: linear-gradient(180deg, rgba(123, 150, 190, 0.55), rgba(92, 121, 164, 0.4));
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:hover {
+  background: linear-gradient(180deg, rgba(8, 120, 249, 0.72), rgba(82, 126, 223, 0.62));
+  background-clip: padding-box;
+}
+
+*::-webkit-scrollbar-thumb:active {
+  background: linear-gradient(180deg, rgba(8, 120, 249, 0.88), rgba(82, 126, 223, 0.78));
+  background-clip: padding-box;
+}
