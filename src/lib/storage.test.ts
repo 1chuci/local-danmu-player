@@ -58,3 +58,10 @@ describe('automatic next preference', () => {
     expect(loadSettings().autoNext).toBe(false)
   })
 })
+
+describe('Chinese-only interface', () => {
+  it('normalizes a previously saved English preference to Chinese', () => {
+    values.set('local-danmu-player:settings', JSON.stringify({ language: 'en-US' }))
+    expect(loadSettings().language).toBe('zh-CN')
+  })
+})

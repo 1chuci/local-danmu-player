@@ -11,8 +11,8 @@ const emit = defineEmits<{ loaded: [comments: DanmakuComment[], label: string] }
 
 const chinese = () => props.language.toLowerCase().startsWith('zh')
 const labels = {
-  title: () => chinese() ? 'Bilibili 弹幕' : 'Bilibili danmaku',
-  placeholder: () => chinese() ? 'BV 号或 bilibili 视频链接' : 'BV id or Bilibili video URL',
+  title: () => chinese() ? 'Bilibili 弹幕' : 'Bilibili Danmaku',
+  placeholder: () => chinese() ? '输入 BV 号或 Bilibili 视频链接' : 'BV ID or Bilibili video URL',
   lookup: () => chinese() ? '获取弹幕' : 'Get danmaku',
   page: () => chinese() ? '分 P' : 'Page',
   local: () => chinese() ? '导入 XML' : 'Import XML',
@@ -134,42 +134,192 @@ defineExpose({ importXmlFile })
     </div>
     <form class="source-form" @submit.prevent="findVideo">
       <label class="sr-only" for="bilibili-input">{{ labels.placeholder() }}</label>
-      <input id="bilibili-input" v-model="input" type="text" autocomplete="off" spellcheck="false" :placeholder="labels.placeholder()" :disabled="loading" />
+      <input
+        id="bilibili-input"
+        v-model="input"
+        name="bilibiliInput"
+        type="text"
+        autocomplete="off"
+        spellcheck="false"
+        :placeholder="labels.placeholder()"
+        :disabled="loading"
+      />
       <button class="submit-button" type="submit" :disabled="loading || !input.trim()">{{ labels.lookup() }}</button>
     </form>
     <div v-if="video?.pages.length" class="source-form page-form">
       <label for="bilibili-page">{{ labels.page() }}</label>
-      <select id="bilibili-page" v-model.number="selectedPage" @change="loadComments">
+      <select id="bilibili-page" v-model.number="selectedPage" name="bilibiliPage" @change="loadComments">
         <option v-for="page in video.pages" :key="page.page" :value="page.page">{{ page.page }}. {{ page.part }}</option>
       </select>
     </div>
-    <input ref="fileInput" class="sr-only" type="file" accept=".xml,application/xml,text/xml" @change="loadLocalXml" />
+    <input id="bilibili-xml-file" ref="fileInput" name="bilibiliXmlFile" class="sr-only" type="file" accept=".xml,application/xml,text/xml" @change="loadLocalXml" />
     <p v-if="loading" class="source-status" role="status" aria-live="polite">{{ labels.loading() }}</p>
     <p v-else-if="error" class="source-error" role="alert">{{ error }}</p>
   </section>
 </template>
 
 <style scoped>
-.danmaku-sources{display:flex;flex-direction:column;gap:10px;width:100%;max-width:100%;min-width:0}
-.sources-head{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
-h3{margin:0;color:var(--ink);font-size:14px;font-weight:650;line-height:1.4}
-.source-form{display:flex;align-items:center;gap:7px;width:100%;min-width:0}
-input[type=text],select{min-width:0;min-height:36px;padding:0 10px;border:1px solid var(--field-line);border-radius:6px;background:var(--surface);color:var(--ink);font:inherit;font-size:11px;transition:border-color .15s,box-shadow .15s}
-input[type=text]::placeholder{color:var(--muted)}
-input[type=text]:focus,select:focus{border-color:var(--accent);outline:none;box-shadow:0 0 0 2px #14645122}
-.source-form input[type=text]{flex:1;width:100%}
-button{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:0 0 auto;min-height:36px;padding:0 11px;border-radius:6px;font:inherit;font-size:11px;font-weight:600;cursor:pointer;transition:background .15s,border-color .15s,color .15s}
-.submit-button{border:1px solid var(--accent);background:var(--accent);color:white}
-.submit-button:hover:not(:disabled),.submit-button:focus-visible{border-color:var(--accent);background:var(--accent-hover);color:white}
-.local-button{min-height:28px;padding:0 8px;border:1px solid var(--field-line);border-radius:5px;background:var(--surface-soft);color:var(--ink);font-size:10px;font-weight:550}
-.local-button .app-icon{width:12px;height:12px;color:var(--accent)}
-.local-button:hover:not(:disabled),.local-button:focus-visible{border-color:var(--accent);background:var(--accent-soft);color:var(--accent)}
-button:disabled{opacity:.5;cursor:default}
-.page-form label{flex:0 0 auto;color:var(--muted);font-size:11px;font-weight:500}
-.page-form select{flex:1}
-.danmaku-sources :is(.source-status,.source-error){margin:0;padding:7px 9px;border-radius:6px;font-size:11px;line-height:1.45;overflow-wrap:anywhere}
-.danmaku-sources .source-status{border:1px solid var(--line);background:var(--accent-soft);color:var(--accent)}
-.danmaku-sources .source-error{border:1px solid var(--danger-line);background:var(--danger-soft);color:var(--danger)}
-.sr-only{position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip:rect(0,0,0,0);white-space:nowrap;border:0}
-@media(max-width:420px){.source-form{flex-wrap:wrap}.source-form input[type=text]{flex-basis:100%}.submit-button{width:100%}.page-form select{flex-basis:65%}}
+.danmaku-sources {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+  width: 100%;
+  min-width: 0;
+}
+.sources-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+}
+h3 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+.source-form {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+}
+input[type="text"],
+select {
+  min-width: 0;
+  min-height: 38px;
+  padding: 0 13px;
+  border: 1px solid var(--field-line);
+  border-radius: 999px;
+  background: var(--glass-field);
+  box-shadow: inset 0 1px 2px rgba(15, 28, 52, 0.04), inset 0 1px 0 rgba(255, 255, 255, 0.78);
+  color: var(--ink);
+  font: inherit;
+  font-size: 12px;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
+}
+input[type="text"]::placeholder {
+  color: var(--muted);
+}
+input[type="text"]:focus,
+select:focus {
+  border-color: var(--accent);
+  background: var(--glass-bg-elevated);
+  outline: none;
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+.source-form input[type="text"] {
+  flex: 1;
+  width: 100%;
+}
+button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  flex: 0 0 auto;
+  min-height: 38px;
+  padding: 0 14px;
+  border-radius: 999px;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1), background 0.18s ease, border-color 0.18s ease, box-shadow 0.18s ease;
+}
+button:active:not(:disabled) {
+  transform: scale(0.97);
+}
+.submit-button {
+  border: 1px solid rgba(255, 255, 255, 0.34);
+  background: linear-gradient(180deg, #3c9cff 0%, var(--accent) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.54), 0 5px 14px rgba(8, 120, 249, 0.24);
+  color: #fff;
+}
+.submit-button:hover:not(:disabled),
+.submit-button:focus-visible {
+  background: linear-gradient(180deg, #54a8ff 0%, var(--accent-hover) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.62), 0 7px 18px rgba(8, 120, 249, 0.3);
+}
+.local-button {
+  min-height: 30px;
+  padding: 0 11px;
+  border: 1px solid var(--glass-border-strong);
+  background: var(--glass-pill);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 2px 6px rgba(15, 28, 52, 0.05);
+  color: var(--ink);
+  font-size: 11px;
+  font-weight: 560;
+}
+.local-button .app-icon {
+  width: 13px;
+  height: 13px;
+  color: var(--accent);
+}
+.local-button:hover:not(:disabled),
+.local-button:focus-visible {
+  border-color: rgba(0, 113, 227, 0.35);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+button:disabled {
+  opacity: 0.48;
+  cursor: default;
+  box-shadow: none;
+}
+.page-form label {
+  flex: 0 0 auto;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 550;
+}
+.page-form select {
+  flex: 1;
+}
+.danmaku-sources :is(.source-status, .source-error) {
+  margin: 0;
+  padding: 8px 12px;
+  border-radius: 12px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.danmaku-sources .source-status {
+  border: 1px solid rgba(0, 113, 227, 0.2);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.danmaku-sources .source-error {
+  border: 1px solid var(--danger-line);
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}
+@media (max-width: 420px) {
+  .source-form {
+    flex-wrap: wrap;
+  }
+  .source-form input[type="text"] {
+    flex-basis: 100%;
+  }
+  .submit-button {
+    width: 100%;
+  }
+  .page-form select {
+    flex-basis: 65%;
+  }
+}
 </style>

@@ -33,7 +33,7 @@ export function loadSettings(): PlayerSettings {
       speed: isLegacyDanmakuSettings && Number(stored.speed) === 8 ? defaultSettings.speed : Number(stored.speed) || defaultSettings.speed,
       danmakuArea: isLegacyDanmakuSettings ? defaultSettings.danmakuArea : area,
       autoNext: typeof stored.autoNext === 'boolean' ? stored.autoNext : defaultSettings.autoNext,
-      language: stored.language === 'en-US' ? 'en-US' : 'zh-CN',
+      language: 'zh-CN',
     }
   } catch {
     return { ...defaultSettings }

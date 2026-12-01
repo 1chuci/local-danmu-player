@@ -141,6 +141,10 @@ const messages: Record<Language, Record<string, string>> = {
     siblingSubtitles: '同级外挂字幕',
     embeddedSubtitles: '内嵌字幕轨道',
     externalSubtitleSection: '本地外挂字幕',
+    subtitleMenuShort: '字幕',
+    danmakuToggleShort: '弹',
+    collapseSearch: '收起搜索',
+    dropReleaseHere: '松开即可加载媒体',
   },
   'en-US': {
     localDanmuPlayer: 'LOCAL DANMU PLAYER',
@@ -277,6 +281,10 @@ const messages: Record<Language, Record<string, string>> = {
     siblingSubtitles: 'Sibling subtitles',
     embeddedSubtitles: 'Embedded tracks',
     externalSubtitleSection: 'Local subtitle file',
+    subtitleMenuShort: 'Subs',
+    danmakuToggleShort: 'DM',
+    collapseSearch: 'Hide search',
+    dropReleaseHere: 'Release to open media',
   },
 }
 
