@@ -224,7 +224,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   box-shadow: 0 0 8px rgba(40, 205, 65, 0.65);
 }
 
-.language-select, .settings-select {
+.language-select {
   border: 1px solid var(--field-line);
   border-radius: 999px;
   padding: 0 12px;
@@ -238,7 +238,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   transition: border-color 0.2s ease, box-shadow 0.2s ease, background 0.2s ease;
 }
 
-.language-select:focus, .settings-select:focus {
+.language-select:focus {
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--accent-ring);
 }
@@ -858,8 +858,6 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   overflow-x: hidden;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
-  scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
   padding: 6px;
   border: 1px solid rgba(255, 255, 255, 0.2);
   border-radius: 16px;
@@ -1446,10 +1444,150 @@ footer {
   border-top: 1px solid var(--glass-edge);
 }
 
-.settings-field .settings-select {
+.settings-area-field {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 11px;
+  min-height: 0;
+  padding-block: 14px;
+}
+
+.settings-area-options {
+  display: grid;
+  width: 100%;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.settings-area-option {
+  position: relative;
+  display: grid;
   min-width: 0;
-  width: auto;
-  max-width: 56%;
+  min-height: 78px;
+  place-items: center;
+  padding: 9px 4px 8px;
+  overflow: hidden;
+  border: 1px solid rgba(255, 255, 255, 0.76);
+  border-radius: 15px;
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.52), rgba(255, 255, 255, 0.26));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.88), 0 3px 10px rgba(31, 53, 88, 0.035);
+  color: var(--ink);
+  cursor: pointer;
+  transition: transform 0.2s ease, border-color 0.2s ease, background 0.2s ease, box-shadow 0.2s ease;
+}
+
+.settings-area-radio {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.settings-area-option-content {
+  display: grid;
+  justify-items: center;
+  gap: 7px;
+}
+
+.settings-area-screen {
+  position: relative;
+  display: block;
+  width: 40px;
+  height: 28px;
+  overflow: hidden;
+  border: 1px solid rgba(82, 105, 143, 0.24);
+  border-radius: 6px;
+  background: linear-gradient(145deg, rgba(239, 246, 255, 0.88), rgba(217, 230, 249, 0.7));
+  box-shadow: inset 0 1px 2px rgba(37, 57, 88, 0.08), 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
+.settings-area-zone {
+  position: absolute;
+  inset: 0 0 auto;
+  display: block;
+  overflow: hidden;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.8);
+  background: linear-gradient(145deg, rgba(45, 151, 255, 0.72), rgba(70, 107, 237, 0.5));
+  transition: height 0.24s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.settings-area-zone i {
+  position: absolute;
+  left: 5px;
+  display: block;
+  width: 14px;
+  height: 2px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 0 5px rgba(255, 255, 255, 0.42);
+}
+
+.settings-area-zone i:first-child {
+  top: 28%;
+}
+
+.settings-area-zone i:last-child {
+  top: 66%;
+  left: 18px;
+  width: 12px;
+}
+
+.settings-area-option-label {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.settings-area-check {
+  position: absolute;
+  top: 5px;
+  right: 5px;
+  display: grid;
+  width: 15px;
+  height: 15px;
+  place-items: center;
+  border-radius: 50%;
+  background: linear-gradient(145deg, #5eb5ff, var(--accent));
+  box-shadow: 0 1px 4px rgba(0, 113, 227, 0.24);
+  color: white;
+}
+
+.settings-area-check svg {
+  width: 9px;
+  height: 9px;
+}
+
+.settings-area-option:hover {
+  transform: translateY(-1px);
+  border-color: rgba(8, 120, 249, 0.3);
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.72), rgba(231, 241, 255, 0.42));
+}
+
+.settings-area-option:focus-within {
+  outline: none;
+  border-color: rgba(8, 120, 249, 0.5);
+  box-shadow: 0 0 0 3px var(--accent-ring), inset 0 1px 0 rgba(255, 255, 255, 0.9);
+}
+
+.settings-area-option.selected {
+  border-color: rgba(8, 120, 249, 0.42);
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.76), rgba(220, 237, 255, 0.48));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.94), 0 4px 13px rgba(37, 112, 202, 0.09);
+}
+
+.settings-area-option.selected .settings-area-option-label {
+  color: var(--accent);
+}
+
+.settings-area-option:active {
+  transform: scale(0.98);
 }
 
 .settings-range {
@@ -2047,6 +2185,7 @@ body {
 .settings-group legend {
   padding-inline: 8px;
   letter-spacing: 0.01em;
+  transform: translateY(-12px);
 }
 
 .settings-field {
@@ -2058,7 +2197,6 @@ body {
 }
 
 .settings-number input[type='number'],
-.settings-field .settings-select,
 .webdav-form input,
 .webdav-name-filter,
 .search input,
@@ -2070,7 +2208,6 @@ body {
 }
 
 .settings-number input[type='number']:focus,
-.settings-field .settings-select:focus,
 .webdav-form input:focus,
 .webdav-name-filter:focus,
 .search input:focus,
@@ -2258,15 +2395,22 @@ body {
   -webkit-appearance: none;
 }
 
-:root,
-* {
-  scrollbar-width: thin;
-  scrollbar-color: rgba(107, 132, 171, 0.42) transparent;
+/* Keep standard scrollbar properties from overriding the custom WebKit skin. */
+@supports not selector(::-webkit-scrollbar) {
+  :root,
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: rgba(107, 132, 171, 0.42) transparent;
+  }
+
+  .subtitle-menu {
+    scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
+  }
 }
 
 *::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
+  width: 6px;
+  height: 6px;
 }
 
 *::-webkit-scrollbar-button {

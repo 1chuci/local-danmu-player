@@ -93,6 +93,12 @@ const hoverPercent = ref(0)
 const controlsVisible = ref(true)
 const showPlaybackRates = ref(false)
 const settings = reactive(loadSettings())
+const danmakuAreaOptions = [
+  { value: 25, label: 'areaQuarter' },
+  { value: 50, label: 'areaHalf' },
+  { value: 75, label: 'areaThreeQuarters' },
+  { value: 100, label: 'areaFull' },
+]
 const playbackRates = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3, 3.5, 4]
 const playbackRateOptions = [...playbackRates].reverse()
 let activePointerId: number | undefined
@@ -1256,15 +1262,38 @@ onBeforeUnmount(() => {
               <span class="settings-value" aria-hidden="true">{{ settings.fontSize }}px</span>
               <input id="settings-font-size" v-model.number="settings.fontSize" name="danmakuFontSize" type="range" min="16" max="42" :style="{ '--range-progress': rangeProgress(settings.fontSize, 16, 42) }" :aria-valuetext="settings.fontSize + 'px'" />
             </label>
-            <label class="settings-field" for="settings-area">
-              <span>{{ t('danmakuArea') }}</span>
-              <select id="settings-area" v-model.number="settings.danmakuArea" name="danmakuArea" class="settings-select">
-                <option :value="25">{{ t('areaQuarter') }}</option>
-                <option :value="50">{{ t('areaHalf') }}</option>
-                <option :value="75">{{ t('areaThreeQuarters') }}</option>
-                <option :value="100">{{ t('areaFull') }}</option>
-              </select>
-            </label>
+            <div class="settings-field settings-area-field">
+              <span id="settings-area-label">{{ t('danmakuArea') }}</span>
+              <div class="settings-area-options" role="radiogroup" aria-labelledby="settings-area-label">
+                <label
+                  v-for="area in danmakuAreaOptions"
+                  :key="area.value"
+                  class="settings-area-option"
+                  :class="{ selected: settings.danmakuArea === area.value }"
+                >
+                  <input
+                    v-model.number="settings.danmakuArea"
+                    class="settings-area-radio"
+                    type="radio"
+                    name="danmakuArea"
+                    :value="area.value"
+                    :aria-label="t(area.label)"
+                  />
+                  <span class="settings-area-option-content" aria-hidden="true">
+                    <span class="settings-area-preview">
+                      <span class="settings-area-screen">
+                        <span class="settings-area-zone" :style="{ height: `${area.value}%` }">
+                          <i></i>
+                          <i></i>
+                        </span>
+                      </span>
+                    </span>
+                    <span class="settings-area-option-label">{{ t(area.label) }}</span>
+                  </span>
+                  <span v-if="settings.danmakuArea === area.value" class="settings-area-check"><AppIcon name="check" /></span>
+                </label>
+              </div>
+            </div>
             <label class="settings-field settings-range" for="settings-speed">
               <span>{{ t('scrollSpeed') }}</span>
               <span class="settings-value" aria-hidden="true">{{ settings.speed }} {{ t('secondsShort') }}</span>
